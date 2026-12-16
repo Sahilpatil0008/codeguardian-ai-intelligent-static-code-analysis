@@ -1,0 +1,25 @@
+
+> codeguardian-frontend@1.0.0 build
+> vite build
+
+vite v5.4.21 building for production...
+transforming...
+✓ 2960 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                                     0.94 kB │ gzip:   0.57 kB
+dist/assets/jetbrains-mono-vietnamese-wght-normal-Bt-aOZkq.woff2    7.50 kB
+dist/assets/jetbrains-mono-greek-wght-normal-Bw9x6K1M.woff2         9.00 kB
+dist/assets/inter-vietnamese-wght-normal-DhWuCktV.woff2            10.30 kB
+dist/assets/inter-greek-ext-wght-normal-B3KD7d9_.woff2             11.33 kB
+dist/assets/jetbrains-mono-cyrillic-wght-normal-D73BlboJ.woff2     12.11 kB
+dist/assets/jetbrains-mono-latin-ext-wght-normal-DBQx-q_a.woff2    15.20 kB
+dist/assets/inter-cyrillic-wght-normal-2agz58b6.woff2              18.78 kB
+dist/assets/inter-greek-wght-normal-Cya7PFu9.woff2                 18.91 kB
+dist/assets/inter-cyrillic-ext-wght-normal-msQlbvh4.woff2          25.99 kB
+dist/assets/jetbrains-mono-latin-wght-normal-B9CIFXIH.woff2        40.40 kB
+dist/assets/inter-latin-wght-normal-B-_oQOMI.woff2                 48.37 kB
+dist/assets/inter-latin-ext-wght-normal-D1UEuuI2.woff2             85.16 kB
+dist/assets/index-s36XZwqf.css                                     90.97 kB │ gzip:  20.37 kB
+dist/assets/index-Blsfin4a.js                                     850.13 kB │ gzip: 251.61 kB
+✓ built in 1.33s
