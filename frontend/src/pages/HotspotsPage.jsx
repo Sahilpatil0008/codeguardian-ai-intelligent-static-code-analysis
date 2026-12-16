@@ -9,7 +9,7 @@ import Hotspots from '../components/Hotspots.jsx'
 /** Shown only when a REAL trained model backs the probabilities (Python
  * synthetic or C/DiverseVul) - never for a heuristic-only language, where
  * there is no dataset base rate to compare against. */
-function ModelContextBanner({ model }) {
+export function ModelContextBanner({ model }) {
   const ds = model?.dataset
   if (!model?.data_source || !ds) return null
   const positive = ds.buggy ?? ds.vulnerable ?? 0

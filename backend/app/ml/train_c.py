@@ -117,14 +117,17 @@ def _candidates(smoke: bool, scale_pos_weight: float):
                 scale_pos_weight=scale_pos_weight, **p)),
         ]
     return [
-        ("Logistic Regression", [{"C": 0.1}, {"C": 1.0}, {"C": 10.0}], lambda p: LogisticRegression(
-            max_iter=2000, class_weight="balanced", **p)),
+        ("Logistic Regression", [{"C": 0.05}, {"C": 0.1}, {"C": 1.0}, {"C": 10.0}, {"C": 50.0}],
+         lambda p: LogisticRegression(max_iter=2000, class_weight="balanced", **p)),
         ("Random Forest", [{"n_estimators": 300, "max_depth": 8}, {"n_estimators": 300, "max_depth": 14},
-                          {"n_estimators": 600, "max_depth": 8}], lambda p: RandomForestClassifier(
+                          {"n_estimators": 600, "max_depth": 8}, {"n_estimators": 600, "max_depth": 14},
+                          {"n_estimators": 600, "max_depth": 20}], lambda p: RandomForestClassifier(
             random_state=42, class_weight="balanced", n_jobs=-1, **p)),
         ("XGBoost", [{"n_estimators": 400, "max_depth": 4, "learning_rate": 0.1},
                     {"n_estimators": 700, "max_depth": 6, "learning_rate": 0.05},
-                    {"n_estimators": 400, "max_depth": 6, "learning_rate": 0.1}],
+                    {"n_estimators": 400, "max_depth": 6, "learning_rate": 0.1},
+                    {"n_estimators": 700, "max_depth": 4, "learning_rate": 0.03},
+                    {"n_estimators": 1000, "max_depth": 3, "learning_rate": 0.05}],
          lambda p: xgb.XGBClassifier(eval_metric="logloss", random_state=42,
                                      scale_pos_weight=scale_pos_weight,
                                      subsample=0.85, colsample_bytree=0.85, **p)),
