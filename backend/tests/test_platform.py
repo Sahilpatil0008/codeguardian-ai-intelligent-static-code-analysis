@@ -85,6 +85,42 @@ def test_fix_eval_verified():
     assert "literal_eval" in body["fixed_code"]
 
 
+def test_fix_eval_assignment_form_preserves_variable_name():
+    """Regression: the eval fix used to always rename the target to `value`
+    regardless of the original variable - `result = eval(x)` followed by
+    `return result` turned into an undefined-variable NameError once
+    `result` was renamed. Must now preserve the original name."""
+    code = "def run_report(expression):\n    result = eval(expression)\n    return result\n"
+    r = client.post("/api/analyze", json={"code": code})
+    f = next(x for x in r.json()["findings"] if x["rule_id"] == "CG-S101")
+    fix = client.post("/api/fix/generate", json={
+        "code": code, "filename": "e.py", "rule_id": "CG-S101", "line": f["line"]})
+    body = fix.json()
+    assert body["decision"] == "VERIFIED", body["reasons"]
+    assert "result = ast.literal_eval(expression)" in body["fixed_code"]
+    assert "return result" in body["fixed_code"]
+    # the fixed code must actually be free of undefined-variable findings
+    assert not any("Undefined variable" in title for title in body["verification"]["new_findings"])
+
+
+def test_fix_c_strcpy_argument_order():
+    """Regression: an earlier version inserted the size argument as the
+    2nd parameter (strncpy(dst, n, src)) instead of the 3rd
+    (strncpy(dst, src, n)) - wrong signature, would not compile."""
+    from app.analysis.repair import generate_patch
+    code = (
+        "void greet(char *name) {\n"
+        "    char greeting[32];\n"
+        "    strcpy(greeting, \"hello \");\n"
+        "    printf(\"%s\", greeting);\n"
+        "}\n"
+    )
+    patch = generate_patch(code, "c", {"rule_id": "C-S102", "line": 3, "snippet": "strcpy(greeting, \"hello \");"})
+    assert patch is not None
+    fixed = patch.apply(code)
+    assert 'strncpy(greeting, "hello ", sizeof(greeting) - 1);' in fixed
+
+
 def test_fix_c_gets_verified():
     code = (
         "#include <stdio.h>\n"
@@ -350,6 +386,44 @@ def test_fix_all_chains_verified_patches():
     # unfixable findings reported, not silently dropped
     statuses = {x["status"] for x in b["results"]}
     assert any(s in ("VERIFIED", "VERIFIED_WITH_WARNINGS") for s in statuses)
+
+
+def test_fix_all_survives_line_shifting_patches():
+    """Regression: fix/all used to compute the findings list and line
+    numbers ONCE upfront (and verify every subsequent patch against a
+    stale, never-updated scope_code). The eval fix inserts an extra line
+    (`import ast`), shifting every finding below it - with the bug, every
+    fix after the first eval fix targeted the WRONG line in the
+    already-patched code and silently failed (NEEDS_REVIEW), even though
+    each one is independently verified-working. A file with an eval fix
+    BEFORE several other independently-fixable findings must still resolve
+    nearly all of them."""
+    code = (
+        'import pickle\n'
+        'import requests\n\n'
+        'API_SECRET = "sk-live-9f3c2ab7d84e1f"\n\n'
+        'def run_report(expression):\n'
+        '    result = eval(expression)\n'
+        '    return result\n\n'
+        'def load_session(blob):\n'
+        '    session = pickle.loads(blob)\n'
+        '    return session\n\n'
+        'def sync_profile(url, profile):\n'
+        '    resp = requests.get(url, verify=False)\n'
+        '    return resp.json()\n'
+    )
+    r = client.post("/api/fix/all", json={"code": code, "filename": "app.py"})
+    b = r.json()
+    assert b["success"] is True
+    # before this fix: only the FIRST finding (eval, before any line shift)
+    # ever verified; everything below it silently failed once the eval fix
+    # shifted their line numbers.
+    assert b["fixed"] >= 3, f"expected eval+pickle+verify=False all fixed, got: {b['results']}"
+    assert b["after"]["security"] > b["before"]["security"] + 50
+    # each line-shifting patch must still target real code, not garbage -
+    # the fixed source must still parse
+    import ast as _ast
+    _ast.parse(b["fixed_code"])
 
 
 def test_fix_all_clean_code():

@@ -39,20 +39,35 @@ def _indent_of(line: str) -> str:
 # --------------------------------------------------------------- python fixes
 
 def _fix_eval_exec(lines, line, snippet, rule_id):
-    """eval(x) / exec(x) -> safe alternative kept as explicit TODO-free form."""
+    """eval(x) / exec(x) -> safe alternative kept as explicit TODO-free form.
+
+    Assignment form (`result = eval(x)`) must preserve the ORIGINAL variable
+    name - any line below that still reads `result` would otherwise become
+    an undefined-variable NameError, which is exactly the regression an
+    earlier version (always renaming to `value`) introduced. Every other
+    form (`return eval(x)`, a bare `eval(x)` statement, ...) keeps the rest
+    of the line untouched and only swaps the call itself."""
     target = lines[line - 1]
     fn = "eval" if "eval" in snippet else "exec"
-    m = re.search(rf"{fn}\((.+?)\)\s*$", target.strip())
-    if not m:
-        return None
-    arg = m.group(1)
     ind = _indent_of(target)
-    replacement = [
-        f"{ind}import ast",
-        f"{ind}value = ast.literal_eval({arg})   # parses data literals, never executes code",
-    ]
+
+    m_assign = re.match(rf"(\s*)(\w+)\s*=\s*{fn}\((.+)\)\s*$", target)
+    if m_assign:
+        var, arg = m_assign.group(2), m_assign.group(3)
+        replacement = [
+            f"{ind}import ast",
+            f"{ind}{var} = ast.literal_eval({arg})   # parses data literals, never executes code",
+        ]
+        return Patch(rule_id, line, f"Replace {fn}() with ast.literal_eval (data-only parsing)",
+                     [(line, line, replacement)])
+
+    if f"{fn}(" not in target:
+        return None
+    new_line = re.sub(rf"\b{fn}\(", "ast.literal_eval(", target, count=1)
+    if new_line == target:
+        return None
     return Patch(rule_id, line, f"Replace {fn}() with ast.literal_eval (data-only parsing)",
-                 [(line, line, replacement)])
+                 [(line, line, [f"{ind}import ast", new_line])])
 
 
 def _fix_sql_concat(lines, line, snippet, rule_id):
@@ -345,18 +360,23 @@ def _fix_c_gets(lines, line, snippet, rule_id):
 
 
 def _fix_c_strcpy(lines, line, snippet, rule_id):
+    """strcpy(dst, src) -> strncpy(dst, src, sizeof(dst) - 1) - the size
+    argument must be APPENDED after src, not inserted before it; an earlier
+    version inserted it as the 2nd argument, producing strncpy(dst, n, src)
+    - wrong signature, would not compile."""
     target = lines[line - 1]
-    m = re.search(r"(strcpy|strcat|sprintf)\((\w+)\s*,", target)
+    m = re.search(r"(strcpy|strcat|sprintf)\((\w+)\s*,\s*(.+)\)\s*;?\s*$", target.strip())
     if not m:
         return None
-    fn, dst = m.group(1), m.group(2)
-    bounded = {"strcpy": "strncpy", "strcat": "strncat", "sprintf": "snprintf"}[fn]
+    fn, dst, rest = m.group(1), m.group(2), m.group(3)
+    ind = _indent_of(target)
+    trailing = ";" if target.rstrip().endswith(";") else ""
     if fn == "sprintf":
-        new = re.sub(r"sprintf\((\w+)\s*,", rf"snprintf(\1, sizeof(\1),", target)
+        new = f"{ind}snprintf({dst}, sizeof({dst}), {rest}){trailing}"
+        bounded = "snprintf"
     else:
-        new = re.sub(rf"{fn}\((\w+)\s*,", rf"{bounded}(\1, sizeof(\1) - 1,", target)
-    if new == target:
-        return None
+        bounded = {"strcpy": "strncpy", "strcat": "strncat"}[fn]
+        new = f"{ind}{bounded}({dst}, {rest}, sizeof({dst}) - 1){trailing}"
     return Patch(rule_id, line, f"Use size-bounded {bounded}()", [(line, line, [new])])
 
 

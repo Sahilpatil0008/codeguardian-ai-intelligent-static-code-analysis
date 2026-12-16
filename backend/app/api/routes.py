@@ -340,31 +340,59 @@ def fix_all(req: FixAllRequest):
     Iterates findings in priority order; each VERIFIED / VERIFIED_WITH_WARNINGS
     patch is applied cumulatively to the working copy; NEEDS_REVIEW / REJECTED
     are skipped and reported with reasons. Never force-applies anything.
+
+    Re-analyzes the working copy FRESH before every single fix attempt
+    (never reuses line numbers or a scope_code snapshot from an earlier
+    iteration) - a patch can insert/remove lines, which shifts every finding
+    below it; a stale `todo` list computed once upfront would hand later
+    fixes the WRONG line number in the already-patched code, and a stale
+    scope_code baseline would verify a later patch against content that no
+    longer matches `current` at all. Files are re-parsed every iteration
+    instead, which is correct by construction and cheap at UI sample sizes.
     """
     import logging
     import time as _time
     log = logging.getLogger("codeguardian")
     current = req.code
-    scope_code, scope_meta = _repair_scope(req.code, req.filename, req.language)
     t_start = _time.monotonic()
     TIME_BUDGET = 150.0   # seconds; un-attempted findings are reported honestly
-    report = analyze_code(scope_code, req.filename, _predictor, req.language)
-    todo = [f for f in report["findings"] if f["type"] in ("security", "correctness", "bug")]
+    first_scope_code, first_scope_meta = _repair_scope(req.code, req.filename, req.language)
+    report = analyze_code(first_scope_code, req.filename, _predictor, req.language)
+
     results = []
     fixed = skipped = 0
-    for f in todo[: req.max_fixes]:
-        if any(r["rule_id"] == f["rule_id"] and r["line"] == f["line"] for r in results):
-            continue
+    # (rule_id, line) from a FRESH re-analysis each iteration - always accurate
+    # since it's recomputed from `current`, never a stale earlier snapshot. A
+    # sibling fix landing on the SAME line (e.g. CG-B205 adding a timeout=
+    # argument to the same requests.get() call CG-S110 flags) changes that
+    # line's snippet text but not its line number, so keying on line (not
+    # snippet) is what actually prevents re-attempting an already-skipped,
+    # still-unresolved finding.
+    attempted: set[tuple[str, int]] = set()
+
+    while len(results) < req.max_fixes:
         if _time.monotonic() - t_start > TIME_BUDGET:
-            results.append({"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
-                            "status": "SKIPPED", "reasons": ["Batch time budget reached - fix not attempted (no code changed)"]})
-            continue
+            results.append({"rule_id": None, "line": None, "title": "(batch time budget)",
+                            "status": "SKIPPED", "reasons": ["Batch time budget reached - remaining findings not attempted"]})
+            break
+
+        scope_code, scope_meta = _repair_scope(current, req.filename, req.language)
+        fresh = analyze_code(scope_code, req.filename, _predictor, req.language)
+        candidates = [f for f in fresh["findings"]
+                     if f["type"] in ("security", "correctness", "bug")
+                     and (f["rule_id"], f["line"]) not in attempted]
+        if not candidates:
+            break
+        f = candidates[0]
+        attempted.add((f["rule_id"], f["line"]))
+
         try:
             res = generate_and_verify(current, req.filename, f, req.language,
-                                       scope_code=scope_code)
+                                       scope_code=scope_code, scope_report=fresh)
         except Exception as e:  # never crash the batch
             results.append({"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
                             "status": "ERROR", "reasons": [f"Repair error: {e}"]})
+            skipped += 1
             continue
         entry = {"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
                  "status": res.status, "confidence": res.confidence,
@@ -377,7 +405,8 @@ def fix_all(req: FixAllRequest):
         else:
             skipped += 1
         results.append(entry)
-    final_scope = _cut_at_module_boundary(current, MAX_ANALYZE_LINES) if scope_meta else current
+
+    final_scope = _cut_at_module_boundary(current, MAX_ANALYZE_LINES) if first_scope_meta else current
     final_report = analyze_code(final_scope, req.filename, _predictor, req.language) if fixed else report
     return {
         "success": True,
