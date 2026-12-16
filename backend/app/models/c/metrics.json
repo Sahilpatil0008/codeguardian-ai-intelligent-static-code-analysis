@@ -1,0 +1,141 @@
+{
+  "model": "Logistic Regression",
+  "model_file": "model.pkl",
+  "best_params": {
+    "C": 10.0
+  },
+  "threshold": 0.11,
+  "task": "function-level vulnerability prediction (C)",
+  "dataset": {
+    "source": "DiverseVul (Chen et al., RAID 2023) - real open-source C/C++ vulnerability fix commits, filtered to C-parseable functions via tree-sitter-c",
+    "licence_note": "No explicit licence from the original authors; used here for non-commercial academic/educational purposes.",
+    "total": 22933,
+    "vulnerable": 1623,
+    "clean": 21310,
+    "projects": 121,
+    "sample_cap": 20000,
+    "split_method": "grouped by project (never random per function)",
+    "split_sizes": {
+      "train": 15774,
+      "val": 4075,
+      "test": 3084
+    }
+  },
+  "features": 28,
+  "validation_comparison": [
+    {
+      "model": "Logistic Regression",
+      "best_params": {
+        "C": 10.0
+      },
+      "threshold": 0.55,
+      "validation": {
+        "accuracy": 0.8275,
+        "precision": 0.1535,
+        "recall": 0.366,
+        "f1": 0.2163,
+        "roc_auc": 0.6828,
+        "pr_auc": 0.1342,
+        "mcc": 0.1537,
+        "brier": 0.2071,
+        "confusion_matrix": [
+          [
+            3275,
+            535
+          ],
+          [
+            168,
+            97
+          ]
+        ],
+        "samples": 4075
+      }
+    },
+    {
+      "model": "Random Forest",
+      "best_params": {
+        "n_estimators": 300,
+        "max_depth": 8
+      },
+      "threshold": 0.51,
+      "validation": {
+        "accuracy": 0.8032,
+        "precision": 0.1453,
+        "recall": 0.4151,
+        "f1": 0.2153,
+        "roc_auc": 0.6728,
+        "pr_auc": 0.1334,
+        "mcc": 0.1555,
+        "brier": 0.1641,
+        "confusion_matrix": [
+          [
+            3163,
+            647
+          ],
+          [
+            155,
+            110
+          ]
+        ],
+        "samples": 4075
+      }
+    },
+    {
+      "model": "XGBoost",
+      "best_params": {
+        "n_estimators": 400,
+        "max_depth": 4,
+        "learning_rate": 0.1
+      },
+      "threshold": 0.51,
+      "validation": {
+        "accuracy": 0.8346,
+        "precision": 0.1275,
+        "recall": 0.2642,
+        "f1": 0.172,
+        "roc_auc": 0.6115,
+        "pr_auc": 0.1154,
+        "mcc": 0.1,
+        "brier": 0.1302,
+        "confusion_matrix": [
+          [
+            3331,
+            479
+          ],
+          [
+            195,
+            70
+          ]
+        ],
+        "samples": 4075
+      }
+    }
+  ],
+  "test": {
+    "accuracy": 0.8885,
+    "precision": 0.164,
+    "recall": 0.3778,
+    "f1": 0.2287,
+    "roc_auc": 0.7488,
+    "pr_auc": 0.125,
+    "mcc": 0.1968,
+    "brier": 0.0399,
+    "confusion_matrix": [
+      [
+        2689,
+        260
+      ],
+      [
+        84,
+        51
+      ]
+    ],
+    "samples": 3084
+  },
+  "test_brier_before_calibration": 0.1776,
+  "test_brier_after_calibration": 0.0399,
+  "feature_importance": [],
+  "feature_importance_note": "Logistic Regression has no feature_importances_-style ranking comparable across unstandardized features; see the Random Forest / XGBoost entries in validation_comparison instead.",
+  "training_seconds": 11.75,
+  "smoke": false
+}
