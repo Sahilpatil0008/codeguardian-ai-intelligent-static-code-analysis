@@ -1,0 +1,44 @@
+{
+  "name": "codeguardian-ai",
+  "displayName": "CodeGuardian AI",
+  "description": "AI static code analysis & bug prediction — analyzes the active file via your local CodeGuardian API and shows findings in the Problems panel.",
+  "version": "1.1.0",
+  "publisher": "codeguardian-team",
+  "engines": {
+    "vscode": "^1.84.0"
+  },
+  "categories": ["Linters", "Programming Languages"],
+  "activationEvents": [],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codeguardian.analyzeFile",
+        "title": "CodeGuardian: Analyze Current File"
+      },
+      {
+        "command": "codeguardian.clear",
+        "title": "CodeGuardian: Clear Findings"
+      }
+    ],
+    "configuration": {
+      "title": "CodeGuardian AI",
+      "properties": {
+        "codeguardian.apiUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8000",
+          "description": "URL of the CodeGuardian AI backend"
+        },
+        "codeguardian.analyzeOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically analyze supported files on save"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "vsce package"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,21 @@
+services:
+  backend:
+    build: ./backend
+    container_name: codeguardian-api
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build: ./frontend
+    container_name: codeguardian-dashboard
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+    restart: unless-stopped

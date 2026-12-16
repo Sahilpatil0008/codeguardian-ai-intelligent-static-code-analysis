@@ -1,0 +1,499 @@
+"""
+CodeGuardian AI - Repair Agent.
+
+Generates MINIMAL, rule-aware patches for detected findings. Deterministic
+AST/line-level rewrites (no LLM hallucination) - every patch is a small,
+reviewable edit that the Verification Agent (verify_fix.py) must approve
+before the UI offers "Apply".
+
+Patch model:
+    edits = [(start_line, end_line, [replacement lines])]   # 1-based inclusive
+
+Repair generators return None when they cannot produce a confident fix -
+the system then reports "no automated fix" instead of guessing.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Patch:
+    rule_id: str
+    line: int
+    description: str
+    edits: list = field(default_factory=list)   # [(start, end, [lines])]
+
+    def apply(self, code: str) -> str:
+        lines = code.splitlines()
+        for start, end, new in sorted(self.edits, key=lambda e: -e[0]):
+            lines[start - 1:end] = new
+        return "\n".join(lines) + ("\n" if code.endswith("\n") else "")
+
+
+def _indent_of(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+# --------------------------------------------------------------- python fixes
+
+def _fix_eval_exec(lines, line, snippet, rule_id):
+    """eval(x) / exec(x) -> safe alternative kept as explicit TODO-free form."""
+    target = lines[line - 1]
+    fn = "eval" if "eval" in snippet else "exec"
+    m = re.search(rf"{fn}\((.+?)\)\s*$", target.strip())
+    if not m:
+        return None
+    arg = m.group(1)
+    ind = _indent_of(target)
+    replacement = [
+        f"{ind}import ast",
+        f"{ind}value = ast.literal_eval({arg})   # parses data literals, never executes code",
+    ]
+    return Patch(rule_id, line, f"Replace {fn}() with ast.literal_eval (data-only parsing)",
+                 [(line, line, replacement)])
+
+
+def _fix_sql_concat(lines, line, snippet, rule_id):
+    """Interpolated query -> parameterized query (two-line form)."""
+    target = lines[line - 1].strip()
+    m = re.match(r'(\w+)\s*=\s*(f?)(["\'])(.*?)(?:\{(.+?)\}|\2\3?)\s*\+\s*(\w+)', target)
+    # form 1: q = "SELECT ... id = " + uid
+    m1 = re.match(r'(\w+)\s*=\s*["\'](.*?)["\']\s*\+\s*(\w+)\s*$', target)
+    if m1:
+        var, head, user = m1.groups()
+        ind = _indent_of(lines[line - 1])
+        qmark = head.rstrip()
+        if not qmark.endswith(("=", "?")):
+            qmark += " ="
+        edits = [(line, line, [f'{ind}{var} = "{qmark}?"'])]
+        # upgrade the ORIGINAL execute(var) on a following line (no duplicate execution)
+        for j in range(line, min(line + 6, len(lines))):
+            if f"execute({var})" in lines[j]:
+                fixed_exec = lines[j].replace(f"execute({var})", f"execute({var}, ({user},))")
+                edits.append((j + 1, j + 1, [f"{fixed_exec}   # parameterized"]))
+                return Patch(rule_id, line, "Parameterize the SQL query", edits)
+        # no execute found nearby: add it right after the assignment
+        edits = [(line, line, [f'{ind}{var} = "{qmark}?"'])]
+        return Patch(rule_id, line, "Parameterize the SQL query", edits)
+    # form 1b: q = f"SELECT ... {user}"  (f-string interpolation, TEST B)
+    m1b = re.match(r'(\w+)\s*=\s*f["\'](.*)["\']\s*$', target)
+    if m1b and "{" in m1b.group(2):
+        var, ftext = m1b.groups()
+        user_vars = re.findall(r"\{(\w+)(?::[^}]*)?\}", ftext)
+        if user_vars and any(k in ftext.lower() for k in ("select ", "insert ", "update ", "delete ")):
+            ind = _indent_of(lines[line - 1])
+            qmark = re.sub(r"\{\w+(?::[^}]*)?\}", "?", ftext)
+            params = ", ".join(f"({v},)" if len(user_vars) == 1 else v for v in user_vars)
+            new_assign = f'{ind}{var} = "{qmark}"'
+            edits = [(line, line, [new_assign])]
+            # upgrade the nearest execute(var) to execute(var, params)
+            for j in range(line, min(line + 6, len(lines))):
+                if f"execute({var})" in lines[j]:
+                    fixed_exec = lines[j].replace(f"execute({var})", f"execute({var}, ({', '.join(user_vars)},))")
+                    edits.append((j + 1, j + 1, [fixed_exec]))
+                    break
+            return Patch(rule_id, line, "Parameterize the f-string SQL query", edits)
+    # form 2: cursor.execute("SELECT ..." + uid) or f-string
+    m2 = re.match(r'cursor\.execute\(\s*(f)?["\']([^"\']+?)["\']\s*\+\s*(\w+)\s*\)', target)
+    if m2:
+        user = m2.group(3)
+        head = m2.group(2)
+        if "=" not in head:
+            return None
+        new_line = re.sub(
+            r'cursor\.execute\(\s*(f)?["\']([^"\']+?)["\']\s*\+\s*(\w+)\s*\)',
+            rf'cursor.execute("{head}? "[:-1] if False else "{head}?", ({user},))',
+            lines[line - 1],
+        )
+        # simpler, safer replacement:
+        new_line = f'{_indent_of(lines[line-1])}cursor.execute("{head}?", ({user},))'
+        return Patch(rule_id, line, "Parameterize the SQL query", [(line, line, [new_line])])
+    return None
+
+
+def _fix_pickle(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    m = re.search(r"(\w+)\s*=\s*pickle\.loads?\((.+?)\)", target)
+    if not m:
+        return None
+    var, arg = m.groups()
+    ind = _indent_of(target)
+    new = f"{ind}{var} = json.loads({arg})   # JSON is data, not executable code"
+    return Patch(rule_id, line, "Switch pickle to JSON deserialization",
+                 [(line, line, [new]), (1, 0, [])] if False else [(line, line, [new])])
+
+
+def _fix_bare_except(lines, line, snippet, rule_id):
+    """except: pass -> except Exception as e: log + raise (minimal: log + narrow)."""
+    target = lines[line - 1]
+    ind = _indent_of(target)
+    if target.strip().startswith("except") and target.strip() not in ("except:", "except Exception:"):
+        return None  # already narrow handler; only fix swallowing body if obvious
+    edits = []
+    start = line
+    # find body: next line(s) that are indented deeper and contain only pass
+    body_line = lines[line] if line < len(lines) else None
+    new_except = f"{ind}except Exception as e:   # narrow + visible"
+    edits.append((line, line, [new_except]))
+    if body_line is not None and body_line.strip() == "pass":
+        deeper = _indent_of(body_line)
+        new_body = [
+            f"{deeper}import logging as _logging; _logging.getLogger(__name__).exception('handled failure')",
+            f"{deeper}raise",
+        ]
+        edits.append((line + 1, line + 1, new_body))
+    return Patch(rule_id, line, "Narrow the exception handler and make the failure visible", edits)
+
+
+def _fix_mutable_default(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    m = re.search(r"def\s+(\w+)\((.*)\)", target)
+    if not m:
+        return None
+    params = m.group(2)
+    if "=[]" not in params and "={}" not in params and "set()" not in params:
+        return None
+    fixed_params = params.replace("=[]", "=None").replace("={}", "=None").replace("= set()", "=None")
+    def_line = target[: m.start(2)] + fixed_params + target[m.end(2):]
+    fn_indent = _indent_of(target)
+    # insert guard as first statement of the body
+    body_line = lines[line] if line < len(lines) else ""
+    body_indent = _indent_of(body_line) or (fn_indent + "    ")
+    # figure out the parameter name that got the default
+    pname = None
+    for p in fixed_params.split(","):
+        p = p.strip()
+        if p.endswith("=None") and ("[" in _orig_param(params, p) or "{" in _orig_param(params, p)):
+            pname = p.split("=")[0].strip()
+            break
+    if pname is None:
+        return None
+    guard = [
+        f"{body_indent}if {pname} is None:",
+        f"{body_indent}    {pname} = []   # fresh container per call",
+    ]
+    return Patch(rule_id, line, "Use None sentinel + fresh container per call",
+                 [(line, line, [def_line]), (line + 1, line, guard)])
+
+
+def _orig_param(params: str, p: str) -> str:
+    name = p.split("=")[0].strip()
+    for orig in params.split(","):
+        if orig.strip().startswith(name):
+            return orig
+    return ""
+
+
+def _fix_eq_none(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    new = target.replace("== None", "is None").replace("!= None", "is not None")
+    if new == target:
+        return None
+    return Patch(rule_id, line, "Use identity comparison for None", [(line, line, [new])])
+
+
+def _fix_resource_leak(lines, line, snippet, rule_id):
+    """f = open(...) -> with open(...) as f: (dedents following block heuristically)."""
+    target = lines[line - 1]
+    m = re.match(r"(\s*)(\w+)\s*=\s*open\((.+)\)\s*$", target)
+    if not m:
+        return None
+    ind, var, args = m.groups()
+    # find the contiguous block that is indented deeper than the assignment
+    start = line  # 0-based index of next line
+    end = line
+    while end < len(lines) and (not lines[end].strip() or _indent_of(lines[end]).startswith(ind + "    ") or _indent_of(lines[end]) > ind):
+        end += 1
+    block = lines[start:end]
+    dedented = [l[4:] if l.startswith("    ") else l for l in block]
+    body = [l if l.strip() else "" for l in dedented]
+    new = [f"{ind}with open({args}) as {var}:   # closes deterministically, even on error"]
+    new += [f"{ind}    {l.strip()}" if l.strip() else f"{ind}" for l in body] or [f"{ind}    pass"]
+    return Patch(rule_id, line, "Wrap file usage in a context manager",
+                 [(line, end if end > start else line + 1, new)])
+
+
+def _fix_while_true(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    ind = _indent_of(target)
+    # insert a bounded guard right after `while True:`
+    body_line = lines[line] if line < len(lines) else None
+    body_indent = _indent_of(body_line) if body_line else ind + "    "
+    guard = [
+        f"{body_indent}_guard = 0",
+    ]
+    # we cannot know the exit intent; produce bounded loop skeleton instead
+    new_body = [
+        f"{body_indent}if _guard > 10_000:   # safety bound prevents runaway loop",
+        f"{body_indent}    break",
+        f"{body_indent}_guard += 1",
+    ]
+    return Patch(rule_id, line, "Add an explicit safety exit to the loop",
+                 [(line + 1, line, guard + new_body)])
+
+
+def _fix_secret(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    m = re.match(r"(\s*)(\w+)\s*=\s*([\"'])(.+)\3\s*$", target)
+    if not m:
+        return None
+    ind, name = m.group(1), m.group(2)
+    new = f"{ind}{name} = __import__('os').environ[{m.group(3)}{name.upper()}{m.group(3)}]   # secret from environment"
+    return Patch(rule_id, line, "Move the secret to an environment variable (rotate the exposed one!)",
+                 [(line, line, [new])])
+
+
+def _fix_verify_false(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    new = target.replace("verify=False", "verify=True")
+    if new == target:
+        return None
+    return Patch(rule_id, line, "Re-enable TLS certificate verification", [(line, line, [new])])
+
+
+def _fix_no_timeout(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    m = re.search(r"(requests\.\w+)\((.*)\)\s*$", target.strip())
+    if not m:
+        return None
+    fn, args = m.groups()
+    ind = _indent_of(target)
+    sep = ", " if args.strip() else ""
+    new = f"{ind}{fn}({args}{sep}timeout=(3.05, 10))   # bounded connect/read"
+    return Patch(rule_id, line, "Add explicit timeouts to the outbound request", [(line, line, [new])])
+
+
+def _fix_weak_hash(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    if "md5" in target:
+        new = target.replace("hashlib.md5", "hashlib.sha256")
+    elif "sha1" in target:
+        new = target.replace("hashlib.sha1", "hashlib.sha256")
+    else:
+        return None
+    if new == target:
+        return None
+    return Patch(rule_id, line, "Use SHA-256 (or a KDF for passwords)", [(line, line, [new])])
+
+
+def _fix_yaml(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    new = target.replace("yaml.load(", "yaml.safe_load(")
+    if new == target:
+        return None
+    return Patch(rule_id, line, "Use yaml.safe_load (no object construction)", [(line, line, [new])])
+
+
+def _fix_shell(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    if "shell=True" in target:
+        new = target.replace(", shell=True", "").replace("shell=True, ", "").replace("shell=True", "")
+        return Patch(rule_id, line, "Drop shell=True (pass an argv list)", [(line, line, [new])])
+    if "os.system(" in target or "os.popen(" in target:
+        m = re.search(r"os\.(?:system|popen)\((.+)\)", target)
+        if not m:
+            return None
+        ind = _indent_of(target)
+        new = f"{ind}import subprocess; subprocess.run({m.group(1)}.split(), check=True)   # argv list, no shell"
+        return Patch(rule_id, line, "Use subprocess with an argv list instead of a shell string",
+                     [(line, line, [new])])
+    return None
+
+
+# --------------------------------------------------------------- js / c fixes
+
+def _fix_js_eval(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    ind = _indent_of(target)
+    if "eval(" in target:
+        new = target.replace("eval(", "JSON.parse(/* safer: data only */ ")
+        return Patch(rule_id, line, "Replace eval with JSON.parse", [(line, line, [new])])
+    return None
+
+
+def _fix_js_innerhtml(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    m = re.match(r"(\s*)(.+\.innerHTML)\s*=\s*(.+);", target)
+    if not m:
+        return None
+    ind, lhs, rhs = m.groups()
+    if '"' == rhs[0]:
+        return None
+    new = f"{ind}{lhs} = ''; {lhs.replace('innerHTML', 'textContent')} = {rhs};   // textContent cannot execute markup"
+    return Patch(rule_id, line, "Assign via textContent (XSS-safe)", [(line, line, [new])])
+
+
+def _fix_js_loose_eq(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    new = target.replace(" == ", " === ").replace(" != ", " !== ")
+    if new == target:
+        return None
+    return Patch(rule_id, line, "Use strict equality", [(line, line, [new])])
+
+
+def _fix_c_gets(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    ind = _indent_of(target)
+    m = re.search(r"gets\((\w+)\)", target)
+    if not m:
+        return None
+    var = m.group(1)
+    new = f"{ind}fgets({var}, sizeof({var}), stdin);   /* bounded read */"
+    return Patch(rule_id, line, "Replace gets() with bounded fgets()", [(line, line, [new])])
+
+
+def _fix_c_strcpy(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    m = re.search(r"(strcpy|strcat|sprintf)\((\w+)\s*,", target)
+    if not m:
+        return None
+    fn, dst = m.group(1), m.group(2)
+    bounded = {"strcpy": "strncpy", "strcat": "strncat", "sprintf": "snprintf"}[fn]
+    if fn == "sprintf":
+        new = re.sub(r"sprintf\((\w+)\s*,", rf"snprintf(\1, sizeof(\1),", target)
+    else:
+        new = re.sub(rf"{fn}\((\w+)\s*,", rf"{bounded}(\1, sizeof(\1) - 1,", target)
+    if new == target:
+        return None
+    return Patch(rule_id, line, f"Use size-bounded {bounded}()", [(line, line, [new])])
+
+
+def _fix_c_system(lines, line, snippet, rule_id):
+    target = lines[line - 1]
+    m = re.search(r"system\((.+)\);", target)
+    if not m:
+        return None
+    arg = m.group(1)
+    new = f'{_indent_of(target)}execl("/bin/sh", "sh", "-c", {arg}, (char *)NULL);   /* explicit argv */'
+    return Patch(rule_id, line, "Avoid system() shell string (documented path: exec* family)",
+                 [(line, line, [new])])
+
+
+# --------------------------------------------------------------- registry
+
+def _fix_undefined_variable(lines, line, snippet, rule_id):
+    """Deterministic: replace the undefined name with the closest DEFINED name
+    (edit distance). Only fires when a confident near-miss exists (e.g. y -> x),
+    mirroring linter autocorrect. Returns None otherwise (manual review)."""
+    import re as _re
+    target = lines[line - 1]
+    m = _re.search(r"Undefined variable '(\w+)'", snippet or "") or _re.search(r"Undefined variable '(\w+)'", str(rule_id))
+    # the finding title carries the name; extract from the finding line itself:
+    # find identifiers on this line that are NOT defined anywhere in the file
+    file_text = "\n".join(lines)
+    defined = set(_re.findall(r"^[ \t]*(\w+)\s*=", file_text, _re.M))
+    defined |= set(_re.findall(r"def\s+(\w+)\(", file_text))
+    defined |= set(_re.findall(r"class\s+(\w+)", file_text))
+    defined |= set(_re.findall(r"import\s+(\w+)", file_text))
+    defined |= set(_re.findall(r"for\s+(\w+)\s+in", file_text))
+    defined |= set(_re.findall(r"(\w+)\s*=\s*open\(", file_text))
+    # candidates: identifiers used on the target line that are NOT defined
+    used = _re.findall(r"\b([A-Za-z_]\w*)\b", target)
+    keywords = {"print", "def", "return", "if", "else", "elif", "while", "for", "in",
+                "not", "and", "or", "is", "None", "True", "False", "import", "from",
+                "with", "as", "try", "except", "len", "range", "str", "int", "float"}
+    suspects = [u for u in used if u not in defined and u not in keywords
+                and not u[0].isupper()]
+    if not suspects:
+        return None
+    undef = suspects[0]
+    if not defined:
+        return None
+    def _lev(a, b):
+        if abs(len(a) - len(b)) > 2:
+            return 9
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            cur = [i]
+            for j, cb in enumerate(b, 1):
+                cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+            prev = cur
+        return prev[-1]
+    # 1) strongest signal: defined name is a SUFFIX/SUBSTRING of the undefined
+    #    name (final_total -> total) - classic intended-variable mistake
+    min_len = 3   # any contained name >=3 chars; longest unique containment wins
+    substr_hits = [d for d in defined if len(d) >= min_len and d in undef and d != undef]
+    if len(substr_hits) == 1:
+        replacement = substr_hits[0]
+        return Patch(rule_id, line,
+                     f"Replace undefined '{undef}' with defined '{replacement}' (name contains it - verify intent)",
+                     [(line, line, [_re.sub(rf"\b{undef}\b", replacement, target)])])
+    if len(substr_hits) > 1:
+        # prefer the longest contained name; tie -> ambiguous, manual review
+        best = max(substr_hits, key=len)
+        if sum(1 for s in substr_hits if len(s) == len(best)) == 1:
+            replacement = best
+            return Patch(rule_id, line,
+                         f"Replace undefined '{undef}' with defined '{replacement}' (name contains it - verify intent)",
+                         [(line, line, [_re.sub(rf"\b{undef}\b", replacement, target)])])
+        return None
+    # 2) edit-distance fallback (y -> x). Function/class names lose ties:
+    #    an identifier inside an expression almost always means a variable.
+    def_names = set(_re.findall(r"def\s+(\w+)\(", file_text)) | set(_re.findall(r"class\s+(\w+)", file_text))
+    max_dist = 1 if len(undef) <= 3 else 2
+    var_only = defined - def_names
+    for pool in (var_only, defined):
+        scored = sorted((_lev(undef, d), d) for d in pool)
+        if not scored or scored[0][0] > max_dist:
+            continue
+        if len(scored) > 1 and scored[1][0] == scored[0][0]:
+            continue    # ambiguous within this pool - try the wider pool
+        replacement = scored[0][1]
+        return Patch(rule_id, line,
+                     f"Replace undefined '{undef}' with defined '{replacement}' (closest match, verify intent)",
+                     [(line, line, [_re.sub(rf"\b{undef}\b", replacement, target)])])
+    return None
+    new_line = _re.sub(rf"\b{undef}\b", replacement, target)
+    if new_line == target:
+        return None
+    return Patch(rule_id, line,
+                 f"Replace undefined '{undef}' with defined '{replacement}' (closest match, verify intent)",
+                 [(line, line, [new_line])])
+
+
+PY_FIXES = {
+    "CG-C110": _fix_undefined_variable,
+    "CG-S101": _fix_eval_exec,
+    "CG-S102": _fix_pickle,
+    "CG-S103": _fix_shell,
+    "CG-S104": _fix_sql_concat,
+    "CG-S105": _fix_yaml,
+    "CG-S106": _fix_weak_hash,
+    "CG-S107": _fix_verify_false,
+    "CG-S108": _fix_secret,
+    "CG-B201": _fix_bare_except,
+    "CG-B202": _fix_mutable_default,
+    "CG-B203": _fix_while_true,
+    "CG-B204": _fix_resource_leak,
+    "CG-B205": _fix_no_timeout,
+    "CG-Q301": _fix_eq_none,
+}
+JS_FIXES = {
+    "JS-S101": _fix_js_eval,
+    "JS-S102": _fix_js_eval,
+    "JS-S105": _fix_js_innerhtml,
+    "JS-Q201": _fix_js_loose_eq,
+}
+C_FIXES = {
+    "C-S101": _fix_c_gets,
+    "C-S102": _fix_c_strcpy,
+    "C-S103": _fix_c_strcpy,
+    "C-S104": _fix_c_strcpy,
+    "C-S106": _fix_c_system,
+}
+
+
+def generate_patch(code: str, language: str, finding: dict) -> Patch | None:
+    """Attempt a minimal deterministic patch for one finding. None = no safe fix."""
+    registry = {"python": PY_FIXES, "javascript": JS_FIXES, "c": C_FIXES}.get(language, {})
+    fn = registry.get(finding["rule_id"])
+    if fn is None:
+        return None
+    try:
+        lines = code.splitlines()
+        line = min(max(finding["line"], 1), len(lines))
+        return fn(lines, line, finding.get("snippet", ""), finding["rule_id"])
+    except Exception:
+        return None

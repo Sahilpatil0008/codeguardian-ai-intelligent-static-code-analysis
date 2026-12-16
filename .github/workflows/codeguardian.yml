@@ -1,0 +1,32 @@
+# CodeGuardian AI - CI quality gate
+# Analyzes changed source files on every push / pull request and blocks the
+# merge when any file reaches the configured risk threshold.
+name: CodeGuardian AI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  codeguardian:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CodeGuardian backend
+        run: |
+          python -m pip install --upgrade pip
+          # copy the backend/ folder of this project into the workflow, or
+          # pip install it from your private package registry:
+          pip install -r backend/requirements.txt
+
+      - name: Run static analysis quality gate
+        run: |
+          cd backend
+          python -m app.cli scan ../ --fail-on HIGH --extensions .py,.js,.c

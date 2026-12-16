@@ -1,0 +1,65 @@
+import React, { useEffect, useState } from 'react'
+import { Outlet, useNavigate } from 'react-router-dom'
+import { TopBar } from './TopBar.jsx'
+import { LeftNav } from './LeftNav.jsx'
+import { Breadcrumbs } from './Breadcrumbs.jsx'
+import { CommandPalette } from './CommandPalette.jsx'
+import Assistant from '../components/Assistant.jsx'
+import { useAppState } from '../state/AppStateContext.jsx'
+
+export function AppShell() {
+  const [navOpen, setNavOpen] = useState(true)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState(false)
+  const navigate = useNavigate()
+  const { code, filename, report, activeFinding, jump } = useAppState()
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((o) => !o)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  return (
+    <div className="flex h-screen flex-col bg-bg text-text">
+      <TopBar onOpenPalette={() => setPaletteOpen(true)} onToggleAssistant={() => setAssistantOpen((o) => !o)} />
+      <div className="flex min-h-0 flex-1">
+        <LeftNav open={navOpen} onToggle={() => setNavOpen((o) => !o)} />
+        <main className="min-w-0 flex-1 overflow-y-auto">
+          <div className="border-b border-border px-6 py-2">
+            <Breadcrumbs />
+          </div>
+          <div className="p-6">
+            <Outlet />
+          </div>
+        </main>
+      </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+
+      <Assistant
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        context={{ code, filename, report, selectedFinding: activeFinding }}
+        onAction={(a) => {
+          if (a.type === 'run-code') {
+            navigate('/run')
+          } else if (a.type === 'open-fix' && a.payload) {
+            jump(a.payload)
+            navigate('/analyze')
+          } else if (a.type === 'fix-all-security' && report?.findings?.length) {
+            jump(report.findings[0])
+            navigate('/analyze')
+          } else if (a.type === 'open-repo') {
+            navigate('/repository')
+          }
+        }}
+      />
+    </div>
+  )
+}

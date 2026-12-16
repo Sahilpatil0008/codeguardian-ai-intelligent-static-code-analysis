@@ -1,0 +1,44 @@
+import React from 'react'
+import { Routes, Route } from 'react-router-dom'
+import { AppStateProvider } from './state/AppStateContext.jsx'
+import { ShellProvider } from './shell/ShellContext.jsx'
+import { AppShell } from './shell/AppShell.jsx'
+import Overview from './pages/Overview.jsx'
+import Analyze from './pages/Analyze.jsx'
+import Issues from './pages/Issues.jsx'
+import HotspotsPage from './pages/HotspotsPage.jsx'
+import QualityPage from './pages/QualityPage.jsx'
+import Repository from './pages/Repository.jsx'
+import RepositoryDetail from './pages/RepositoryDetail.jsx'
+import RunCode from './pages/RunCode.jsx'
+import HistoryPage from './pages/HistoryPage.jsx'
+import Rules from './pages/Rules.jsx'
+import Models from './pages/Models.jsx'
+import Settings from './pages/Settings.jsx'
+import DesignSystem from './pages/DesignSystem.jsx'
+
+export default function App() {
+  return (
+    <ShellProvider>
+      <AppStateProvider>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route path="/" element={<Overview />} />
+            <Route path="/analyze" element={<Analyze />} />
+            <Route path="/issues" element={<Issues />} />
+            <Route path="/hotspots" element={<HotspotsPage />} />
+            <Route path="/quality" element={<QualityPage />} />
+            <Route path="/repository" element={<Repository />} />
+            <Route path="/repository/:id" element={<RepositoryDetail />} />
+            <Route path="/run" element={<RunCode />} />
+            <Route path="/history" element={<HistoryPage />} />
+            <Route path="/rules" element={<Rules />} />
+            <Route path="/models" element={<Models />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/design-system" element={<DesignSystem />} />
+          </Route>
+        </Routes>
+      </AppStateProvider>
+    </ShellProvider>
+  )
+}

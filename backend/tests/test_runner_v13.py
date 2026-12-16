@@ -1,0 +1,83 @@
+"""v13: Run Code stdin system + structured statuses (spec tests 1-6)."""
+import os, sys, tempfile
+os.environ.setdefault("CG_DB_PATH", os.path.join(tempfile.mkdtemp(), "t13.db"))
+import pytest
+from fastapi.testclient import TestClient
+from app.main import app
+client = TestClient(app)
+
+def run(code, stdin=None):
+    payload = {"code": code}
+    if stdin is not None:
+        payload["stdin"] = stdin
+    return client.post("/api/code/run", json=payload).json()
+
+def test_1_no_input():
+    r = run('print("Hello CodeGuardian")')
+    assert r["status"] == "success" and "Hello CodeGuardian" in r["stdout"] and r["exit_code"] == 0
+
+def test_2_integer_input():
+    r = run('a = int(input())\nb = int(input())\nprint("Sum =", a + b)', "10\n20\n")
+    assert r["status"] == "success" and "Sum = 30" in r["stdout"]
+
+def test_3_multiple_input():
+    r = run('name = input()\nage = int(input())\nprint("Name:", name)\nprint("Age:", age)', "Ved\n21\n")
+    assert r["status"] == "success" and "Name: Ved" in r["stdout"] and "Age: 21" in r["stdout"]
+
+def test_4_runtime_error_line():
+    r = run('a = 10\nb = 0\nprint(a / b)')
+    assert r["status"] == "runtime_error" and r["error_line"] == 3 and r["error"]["type"] == "ZeroDivisionError"
+
+def test_5_syntax_error_line():
+    r = run('print("Hello"')
+    assert r["status"] == "syntax_error" and r["error_line"] == 1
+
+def test_6_large_output_truncated():
+    r = run('for i in range(100000):\n    print(i)')
+    assert r["status"] == "success" and r["output_truncated"] is True and len(r["stdout"]) <= 128_001
+
+def test_input_required_message():
+    r = run('x = input()')
+    assert r["status"] == "input_required"
+    assert "Program requires input" in r["error_message"]
+
+def test_exhausted_stdin():
+    # v14: EOF mid-program is input_required, not a runtime crash
+    r = run('a = int(input())\nb = int(input())\nprint(a+b)', "10")
+    assert r["status"] == "input_required"
+    assert "requires input" in (r["error_message"] or "")
+
+@pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="runner.py only enforces RLIMIT_AS on Linux (app/api/runner.py); "
+           "macOS/Windows have no equivalent hard memory cap, so this is not testable there.",
+)
+def test_memory_limit_status():
+    r = run("x = 'A' * 500_000_000\n")
+    assert r["status"] == "memory_limit" and "256 MB" in r["error_message"]
+
+def test_timeout_status():
+    r = run('while True:\n    pass\n')
+    assert r["status"] == "timeout" and "timed out" in r["error_message"]
+
+def test_sandbox_still_blocks_network():
+    r = run('import socket\n')
+    assert r["status"] == "sandbox_error" and r["blocked"] is True
+
+def test_static_analysis_untouched_by_input():
+    """input() code analyzes normally (static analysis separate from execution)."""
+    r = client.post("/api/analyze", json={"code": "a = int(input())\nprint(a + undefined_thing)\n"})
+    body = r.json()
+    assert any(f["rule_id"] == "CG-C110" for f in body["findings"])
+
+def test_large_file_complete_chunked_analysis():
+    """v17: 100k-line file analyzed COMPLETELY in chunks — no partial cutoff."""
+    code = "\n".join(f"x_{i} = {i}" for i in range(100_000))
+    r = client.post("/api/analyze", json={"code": code, "filename": "big.py"})
+    body = r.json()
+    lf = body["large_file"]
+    assert lf["mode"] == "chunked-complete"
+    assert lf["total_lines"] == 100_000
+    assert lf["chunks"] >= 4
+    assert "partial_analysis" not in body   # no artificial partial state
+    

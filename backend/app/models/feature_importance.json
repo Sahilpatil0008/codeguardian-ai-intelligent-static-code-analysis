@@ -1,0 +1,82 @@
+[
+  {
+    "feature": "n_pass",
+    "importance": 0.2555
+  },
+  {
+    "feature": "n_except",
+    "importance": 0.06117
+  },
+  {
+    "feature": "n_returns",
+    "importance": 0.05434
+  },
+  {
+    "feature": "n_branches",
+    "importance": 0.03125
+  },
+  {
+    "feature": "complexity",
+    "importance": 0.02716
+  },
+  {
+    "feature": "graph_nodes",
+    "importance": 0.02561
+  },
+  {
+    "feature": "max_nesting",
+    "importance": 0.0248
+  },
+  {
+    "feature": "n_raises",
+    "importance": 0.02266
+  },
+  {
+    "feature": "n_logging",
+    "importance": 0.0223
+  },
+  {
+    "feature": "snake_case_ratio",
+    "importance": 0.02211
+  },
+  {
+    "feature": "n_try",
+    "importance": 0.02148
+  },
+  {
+    "feature": "n_bool_ops",
+    "importance": 0.02059
+  },
+  {
+    "feature": "graph_max_fanout",
+    "importance": 0.02052
+  },
+  {
+    "feature": "identifiers",
+    "importance": 0.02021
+  },
+  {
+    "feature": "graph_leaves",
+    "importance": 0.01992
+  },
+  {
+    "feature": "n_imports",
+    "importance": 0.01985
+  },
+  {
+    "feature": "graph_avg_fanout",
+    "importance": 0.01981
+  },
+  {
+    "feature": "n_with",
+    "importance": 0.01956
+  },
+  {
+    "feature": "avg_ident_len",
+    "importance": 0.01944
+  },
+  {
+    "feature": "n_loops",
+    "importance": 0.01937
+  }
+]

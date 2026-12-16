@@ -1,0 +1,57 @@
+"""
+Locks in the real rule counts (per CLAUDE.md's own audit: security_rules.py
+has 18 checks, rules_c.py 11, rules_js.py 9, rules_correctness.py 6 = 44
+total). If someone adds or removes a rule, this test's failure is the
+signal to update docs - not the other way around (no hand-maintained count
+should ever need editing once a generator exists).
+"""
+from fastapi.testclient import TestClient
+from app.analysis.rule_inventory import collect_rules
+from app.main import app
+
+client = TestClient(app)
+
+
+def test_rules_endpoint_matches_collect_rules():
+    r = client.get("/api/rules")
+    assert r.status_code == 200
+    body = r.json()["rules"]
+    assert len(body) == len(collect_rules())
+    assert {row["id"] for row in body} == {row["id"] for row in collect_rules()}
+
+
+def test_collects_the_real_known_rule_count():
+    rows = collect_rules()
+    ids = {r["id"] for r in rows}
+    assert len(ids) == 44, f"expected 44 distinct rule ids, got {len(ids)}: {sorted(ids)}"
+
+
+def test_every_row_has_the_required_fields():
+    rows = collect_rules()
+    assert rows, "collect_rules() returned nothing"
+    for r in rows:
+        assert r["id"], r
+        assert r["language"] in ("python", "javascript", "c"), r
+        assert r["severity"] in ("critical", "high", "medium", "low"), r
+        assert r["category"], r
+        # cwe is None for a handful of quality/bug rules that genuinely have none - never fabricated
+
+
+def test_per_file_rule_id_counts_match_the_audited_numbers():
+    rows = collect_rules()
+    py_ids = {r["id"] for r in rows if r["language"] == "python"}
+    c_ids = {r["id"] for r in rows if r["language"] == "c"}
+    js_ids = {r["id"] for r in rows if r["language"] == "javascript"}
+    # security_rules.py (18) + rules_correctness.py (6), both language="python"
+    assert len(py_ids) == 18 + 6
+    assert len(c_ids) == 11
+    assert len(js_ids) == 9
+
+
+def test_a_rule_with_a_context_dependent_severity_keeps_every_real_variant():
+    """CG-B201's severity is `"high" if not has_handler else ("medium" if swallow else "low")`
+    - a real rule with three real severities depending on the code it's
+    checking, not three separate rules and not one arbitrarily-picked value."""
+    rows = collect_rules()
+    b201_severities = {r["severity"] for r in rows if r["id"] == "CG-B201"}
+    assert b201_severities == {"high", "medium", "low"}
