@@ -673,6 +673,31 @@ def test_chat_hotspot_agent():
     assert "run_command" in out["reply"]
 
 
+def test_chat_bug_probability_concept_question():
+    """Regression: 'what does bug probability mean' used to be caught by the
+    'risk' route (which matches 'probab') and get a dump of the CURRENT
+    file's risk breakdown instead of an actual explanation of the concept -
+    not wrong information, but not an answer to the question asked."""
+    code = "def get_user(cursor, user_id):\n    return cursor.execute(user_id)\n"
+    r = client.post("/api/analyze", json={"code": code})
+    out = client.post("/api/chat", json={"message": "what does the bug probability mean",
+                                         "context": {"report": r.json()}}).json()
+    assert out["agent"] == "concept"
+    assert "signal, not a certainty" in out["reply"]
+    assert "security judgement" in out["reply"]
+
+
+def test_chat_risk_agent_still_handles_score_questions():
+    """The 'risk' route must still own diagnostic questions about THIS
+    file's score - only the conceptual 'what does X mean' phrasing should
+    be intercepted."""
+    code = "def get_user(cursor, user_id):\n    return cursor.execute(user_id)\n"
+    r = client.post("/api/analyze", json={"code": code})
+    out = client.post("/api/chat", json={"message": "why is my score low",
+                                         "context": {"report": r.json()}}).json()
+    assert out["agent"] == "risk"
+
+
 def test_chat_verify_agent():
     code = 'def g(c, u):\n    q = "SELECT * FROM t WHERE id = " + u\n    c.execute(q)\n'
     r = client.post("/api/analyze", json={"code": code})

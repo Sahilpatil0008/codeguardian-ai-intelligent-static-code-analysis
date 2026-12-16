@@ -52,6 +52,9 @@ export default function Assistant({ open, onClose, context, onAction }) {
         </span>
         <button className="icon-btn" onClick={onClose}>✕</button>
       </div>
+      <div className="assistant-engine-note" title="Deterministic intent router + rule-based answers over your current analysis - not a language model.">
+        ⚙ Built-in deterministic engine — not an LLM
+      </div>
 
       <div className="assistant-body">
         {messages.map((m, i) => (
