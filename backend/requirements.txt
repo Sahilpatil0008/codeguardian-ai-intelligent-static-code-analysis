@@ -3,6 +3,7 @@ fastapi>=0.110
 numpy>=1.26
 pandas>=2.2       # app/ml/data/*, app/ml/train_c.py (dataset prep/training only)
 pyarrow>=16.0      # parquet read/write for processed ML datasets
+psutil>=5.9       # app/api/runner.py: live per-PID memory watchdog (cross-platform)
 pydantic>=2.6
 python-dotenv>=1.0
 python-multipart>=0.0.9

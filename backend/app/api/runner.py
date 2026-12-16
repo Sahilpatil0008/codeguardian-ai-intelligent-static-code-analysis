@@ -5,6 +5,21 @@ Security model unchanged: separate process, child-applied rlimits (CPU/FSize/NPr
 RLIMIT_AS on Linux), wall timeout, no network (static screen), scrubbed env,
 temp workspace. NEW: controlled stdin delivery for programs that call input().
 
+RLIMIT_AS is Linux-only for a real reason, not an oversight: macOS's
+`setrlimit` raises ValueError the moment you try to LOWER RLIMIT_AS/DATA/RSS
+below their default (confirmed empirically - this is a long-standing BSD/XNU
+kernel limitation, not a Python bug), so there is no OS-level memory cap on
+macOS. A polling watchdog thread (`_watchdog` in run_isolated) kills the
+child if its RSS exceeds the limit, giving real cross-platform enforcement
+instead of silently doing nothing on macOS while claiming a 256 MB limit in
+the UI. Per-process RSS is read via `psutil` (by PID) rather than
+`resource.getrusage(RUSAGE_CHILDREN)`: that call reports a MONOTONIC,
+SERVER-LIFETIME-CUMULATIVE high-water mark across every child this process
+has ever spawned, not the current child's own usage - once any run ever
+peaked at, say, 1 GB, every later reading is stuck at >=1 GB forever,
+making both enforcement and the reported memory_mb meaningless for anything
+after the first heavy run.
+
 Every result carries a structured `status`:
   success | runtime_error | syntax_error | timeout | memory_limit |
   output_limit | input_required | sandbox_error
@@ -16,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 MAX_CODE_BYTES = 500_000          # ~100k lines of Python fits comfortably
@@ -113,38 +129,76 @@ def run_isolated(code: str, timeout: float = DEFAULT_TIMEOUT, stdin_data: str | 
             f.write(code)
         env = {"PATH": "/usr/bin:/bin", "PYTHONIOENCODING": "utf-8", "HOME": tmp,
                "PYTHONDONTWRITEBYTECODE": "1"}
-        rss_before = _child_memory_mb()
         t0 = time.monotonic()
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 [sys.executable, "-I", "-S", "-c",
                  _BOOTSTRAP.format(cpu=CPU_LIMIT_S, fsize=8 * 1024 * 1024,
                                    mem=MEM_LIMIT_MB * 1024 * 1024)],
-                cwd=tmp, env=env, capture_output=True, text=True, timeout=timeout,
-                input=(stdin_data if stdin_data is not None else ""),
+                cwd=tmp, env=env, text=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
-        except subprocess.TimeoutExpired as e:
-            out = _as_text(e.stdout)[:OUTPUT_LIMIT]
-            return _result(status="timeout", ok=False,
-                           reasons=[f"Execution timed out after {timeout:.0f} seconds."],
-                           stdout=out,
-                           duration_s=round(time.monotonic() - t0, 3))
         except Exception as e:  # never crash the API
             return _result(status="sandbox_error", ok=False,
                            reasons=[f"Runner error: {e}"])
 
+        # Polling watchdog: RLIMIT_AS only enforces on Linux (see module
+        # docstring) - this kills the child the moment ITS OWN live RSS
+        # (via psutil, by PID - never the broken cumulative RUSAGE_CHILDREN
+        # reading) crosses the limit on EVERY platform, rather than silently
+        # doing nothing on macOS. Precise (we know definitively WHY we
+        # killed it), unlike inferring cause-of-death from a bare SIGKILL.
+        mem_killed = threading.Event()
+        stop_watchdog = threading.Event()
+        peak_mb = [0.0]   # last live reading before the process exits/is killed
+
+        def _watchdog():
+            while not stop_watchdog.is_set():
+                if proc.poll() is not None:
+                    return
+                rss = _process_rss_mb(proc.pid)
+                if rss > peak_mb[0]:
+                    peak_mb[0] = rss
+                if rss > MEM_LIMIT_MB * 0.95:
+                    mem_killed.set()
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    return
+                stop_watchdog.wait(0.02)
+
+        threading.Thread(target=_watchdog, daemon=True).start()
+        try:
+            stdout, stderr = proc.communicate(
+                input=(stdin_data if stdin_data is not None else ""), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            stop_watchdog.set()
+            proc.kill()
+            try:
+                stdout, stderr = proc.communicate(timeout=2)
+            except Exception:
+                stdout, stderr = "", ""
+            return _result(status="timeout", ok=False,
+                           reasons=[f"Execution timed out after {timeout:.0f} seconds."],
+                           stdout=_as_text(stdout)[:OUTPUT_LIMIT],
+                           duration_s=round(time.monotonic() - t0, 3))
+        finally:
+            stop_watchdog.set()
+
+        returncode, out_text, err_text = proc.returncode, stdout, stderr
+
         duration = time.monotonic() - t0
-        # RUSAGE_CHILDREN is CUMULATIVE across all children of this process -
-        # only attribute a memory kill to THIS run if the peak rose during it.
-        memory_mb = _child_memory_mb()
-        this_run_hit_mem = memory_mb >= MEM_LIMIT_MB * 0.9 and memory_mb > rss_before
-        ok = proc.returncode == 0
+        memory_mb = peak_mb[0]
+        this_run_hit_mem = mem_killed.is_set() or memory_mb >= MEM_LIMIT_MB * 0.9
+        ok = returncode == 0
         reasons: list[str] = []
 
         if ok:
             status = "success"
-        elif proc.returncode < 0 and not proc.stderr.strip():
-            # killed by a limit. SIGKILL is ambiguous (CPU runaway or memory).
+        elif returncode < 0 and not err_text.strip():
+            # killed by a limit. mem_killed (our watchdog) is definitive;
+            # otherwise a bare SIGKILL is ambiguous (CPU runaway or memory).
             if this_run_hit_mem:
                 status = "memory_limit"
                 reasons.append(f"Execution stopped because the {MEM_LIMIT_MB} MB memory limit was exceeded.")
@@ -152,7 +206,7 @@ def run_isolated(code: str, timeout: float = DEFAULT_TIMEOUT, stdin_data: str | 
                 status = "timeout"
                 reasons.append(f"Execution timed out after {CPU_LIMIT_S}s CPU (runaway loop).")
         else:
-            tb = parse_traceback(proc.stderr)
+            tb = parse_traceback(err_text)
             if tb and tb.get("type") == "SyntaxError":
                 status = "syntax_error"
                 where = f" at line {tb['line']}" if tb.get("line") else ""
@@ -178,11 +232,11 @@ def run_isolated(code: str, timeout: float = DEFAULT_TIMEOUT, stdin_data: str | 
             else:
                 status = "runtime_error"
 
-        truncated = len(proc.stdout) > OUTPUT_LIMIT or len(proc.stderr) > OUTPUT_LIMIT
+        truncated = len(out_text) > OUTPUT_LIMIT or len(err_text) > OUTPUT_LIMIT
         return _result(
             status=status, ok=ok, reasons=reasons,
-            stdout=proc.stdout[:OUTPUT_LIMIT], stderr=proc.stderr[:OUTPUT_LIMIT],
-            exit_code=proc.returncode, duration_s=round(duration, 3),
+            stdout=out_text[:OUTPUT_LIMIT], stderr=err_text[:OUTPUT_LIMIT],
+            exit_code=returncode, duration_s=round(duration, 3),
             memory_mb=memory_mb, output_truncated=truncated)
 
 
@@ -211,10 +265,16 @@ def _result(status: str, ok: bool = False, blocked: bool = False, reasons=None,
     }
 
 
-def _child_memory_mb() -> float:
+def _process_rss_mb(pid: int) -> float:
+    """Live RSS for exactly this PID (psutil) - NOT
+    resource.getrusage(RUSAGE_CHILDREN), which is a monotonic, SERVER-
+    LIFETIME-CUMULATIVE high-water mark across every child this process has
+    ever spawned (see module docstring). Returns 0.0 once the process has
+    exited or if anything about reading it fails - callers treat that as
+    "no reading available", never as "used zero memory"."""
     try:
-        import resource
-        return round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024, 1)
+        import psutil
+        return round(psutil.Process(pid).memory_info().rss / (1024 * 1024), 1)
     except Exception:
         return 0.0
 

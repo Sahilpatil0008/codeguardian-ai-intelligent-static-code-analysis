@@ -47,14 +47,36 @@ def test_exhausted_stdin():
     assert r["status"] == "input_required"
     assert "requires input" in (r["error_message"] or "")
 
-@pytest.mark.skipif(
-    sys.platform != "linux",
-    reason="runner.py only enforces RLIMIT_AS on Linux (app/api/runner.py); "
-           "macOS/Windows have no equivalent hard memory cap, so this is not testable there.",
-)
 def test_memory_limit_status():
+    """Cross-platform now: a polling watchdog (app/api/runner.py) kills the
+    child via psutil-read live RSS once it crosses the limit, since
+    RLIMIT_AS only enforces on Linux (confirmed empirically - macOS raises
+    ValueError the moment you try to lower it). No longer skipped on macOS."""
     r = run("x = 'A' * 500_000_000\n")
     assert r["status"] == "memory_limit" and "256 MB" in r["error_message"]
+
+def test_memory_mb_is_sane_for_a_trivial_program():
+    """Regression: ru_maxrss units are KB on Linux but BYTES on macOS/BSD.
+    Using the Linux divisor unconditionally reported macOS memory as ~1024x
+    too high (an 814 MB run showed as "833984 MB"). A trivial program's
+    reported memory must be a plausible double-digit MB figure, not
+    hundreds of thousands."""
+    r = run("print(2 + 2)\n")
+    assert r["status"] == "success"
+    assert 0 <= r["memory_mb"] < 200, f"implausible memory_mb for a trivial program: {r['memory_mb']}"
+
+
+def test_memory_limit_catches_gradual_growth():
+    """The watchdog must catch a loop that grows memory gradually over real
+    wall-clock time (not just one huge instantaneous allocation) - proves
+    it's actually polling during execution, not just inspecting the
+    process after the fact. Paced with sleeps so it's robust regardless of
+    how fast the host CPU completes a tight allocation loop."""
+    code = ("import time\na = []\nfor i in range(50):\n"
+           "    a.append(bytearray(10 * 1024 * 1024))\n    time.sleep(0.05)\nprint(len(a))\n")
+    r = run(code)
+    assert r["status"] == "memory_limit"
+
 
 def test_timeout_status():
     r = run('while True:\n    pass\n')
