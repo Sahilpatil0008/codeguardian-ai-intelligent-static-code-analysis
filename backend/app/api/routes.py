@@ -1,0 +1,575 @@
+"""
+CodeGuardian AI - HTTP API.
+
+Analysis (v1, backward compatible):
+  GET  /api/health            - service + model status
+  POST /api/analyze           - analyze one file/snippet (auto language detect)
+  POST /api/analyze/file      - analyze an uploaded file (multipart)
+  POST /api/analyze/github    - scan a public GitHub repository
+  GET  /api/languages         - supported language packs
+  GET  /api/samples           - demo code samples for the dashboard
+  GET  /api/model/info        - training metrics + feature importance + comparison
+
+Platform (v2):
+  POST /api/fix/generate      - deterministic minimal patch + verification (before/after)
+  POST /api/fix/verify        - re-run verification for a finding
+  POST /api/chat              - CodeGuardian Assistant (intent router + action agents)
+  POST /api/code/run          - isolated execution of Python snippets
+  POST /api/autocomplete      - L1 local completion engine
+  GET  /api/history           - scan history (SQLite)
+  GET  /api/repository/{id}   - stored repository scan (explorer data)
+  GET  /api/repository/{id}/file?path=... - redacted file content for the viewer
+  POST /api/export/sarif      - SARIF 2.1.0 export of a report
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Query, UploadFile
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from .. import storage
+from ..analysis.pipeline import analyze_code
+from ..analysis.large_file import analyze_large_file_chunked
+from ..analysis.verify_fix import generate_and_verify
+from ..core.languages import PACKS
+from ..ml.predictor import Predictor
+from ..samples import SAMPLES
+from .chat import respond as chat_respond
+from .complete import complete as autocomplete
+from .github_scan import GithubError, cancel_scan, normalize_url, scan_repository, scan_repository_stream
+from .runner import parse_traceback, run_isolated
+
+router = APIRouter(prefix="/api")
+
+_predictor = Predictor()
+
+
+MAX_ANALYZE_LINES = 25_000   # beyond this: partial analysis (explicitly reported)
+
+
+def _cut_at_module_boundary(code: str, max_lines: int) -> str:
+    """Truncate a large file at a TOP-LEVEL statement boundary so the analyzed
+    slice never splits a function/class mid-body (spec Part 3)."""
+    lines = code.split("\n")
+    if len(lines) <= max_lines:
+        return code
+    cut = max_lines
+    # walk back to a module-level line (no indentation, not inside a bracket body)
+    while cut > max_lines * 0.6:
+        l = lines[cut - 1]
+        if l.strip() == "" or (not l[0].isspace() and not l.strip().startswith(("#", ")", "]", "}", "else", "elif", "except", "finally"))):
+            return "\n".join(lines[:cut])
+        cut -= 1
+    return "\n".join(lines[:max_lines])
+
+class AnalyzeRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=10_000_000)   # ~100k+ lines of source
+    filename: str = Field(default="snippet.py")
+    language: str | None = Field(default=None)
+
+
+class GithubRequest(BaseModel):
+    url: str
+    max_files: int = Field(default=100_000, ge=1, le=1_000_000)   # v17: no cutoff
+    resume_after: str | None = Field(default=None)                  # queue resume token
+    include_tests: bool = Field(default=True)
+    max_file_size_kb: int | None = Field(default=None, ge=1, le=10_000)
+
+
+class CancelRequest(BaseModel):
+    scan_id: str
+
+
+class UrlRequest(BaseModel):
+    url: str
+
+
+class FixRequest(BaseModel):
+    code: str = Field(..., max_length=10_000_000)   # large-file repair (spec P1)
+    filename: str = Field(default="snippet.py")
+    rule_id: str
+    line: int
+    language: str | None = Field(default=None)
+
+
+class FixAllRequest(BaseModel):
+    code: str = Field(..., max_length=10_000_000)
+    filename: str = Field(default="snippet.py")
+    language: str | None = Field(default=None)
+    max_fixes: int = Field(default=10, ge=1, le=25)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2_000)
+    context: dict | None = Field(default=None)
+
+
+class RunRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=500_000)
+    timeout: float = Field(default=5.0, le=15.0)
+    stdin: str | None = Field(default=None, max_length=64_000)
+
+
+class AutocompleteRequest(BaseModel):
+    code: str = Field(..., max_length=200_000)
+    cursor: int | None = Field(default=None)
+
+
+class SarifRequest(BaseModel):
+    report: dict
+
+
+@router.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "service": "codeguardian-ai",
+        "version": "2.0",
+        "model_loaded": _predictor.available,
+    }
+
+
+@router.post("/analyze")
+def analyze(req: AnalyzeRequest):
+    try:
+        full_code = req.code
+        total_lines = full_code.count("\n") + 1
+        if total_lines > MAX_ANALYZE_LINES:
+            # v17: COMPLETE chunked analysis — no line is skipped (spec §6-8)
+            report = analyze_large_file_chunked(full_code, req.filename, _predictor, req.language)
+        else:
+            report = analyze_code(full_code, req.filename, _predictor, req.language)
+        # cap the payload: counts stay exact, list keeps the top-priority slice
+        MAX_FINDINGS = 400
+        if len(report["findings"]) > MAX_FINDINGS:
+            report["findings_truncated"] = True
+            report["findings_total"] = len(report["findings"])
+            report["findings"] = report["findings"][:MAX_FINDINGS]
+        if len(report["hotspots"]) > 100:
+            report["hotspots"] = report["hotspots"][:100]
+        report["source_hash"] = __import__("hashlib").sha256(req.code.encode()).hexdigest()[:16]
+        try:  # history is best-effort; never block analysis
+            storage.record_scan(report, report["quality"]["score"],
+                                report["risk"]["overall_score"], store_hash_of=req.code)
+        except Exception:
+            pass
+        return report
+    except Exception as e:  # pragma: no cover
+        raise HTTPException(status_code=500, detail=f"analysis failed: {e}")
+
+
+@router.post("/analyze/file")
+async def analyze_file(file: UploadFile):
+    try:
+        raw = await file.read()
+        code = raw.decode("utf-8", errors="replace")
+        if len(code) > 200_000:
+            raise HTTPException(status_code=413, detail="file too large (200 KB limit)")
+        report = analyze_code(code, file.filename or "upload.py", _predictor)
+        storage.record_scan(report, report["quality"]["score"],
+                            report["risk"]["overall_score"], store_hash_of=code)
+        return report
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"analysis failed: {e}")
+
+
+def _github_error_response(e: GithubError):
+    from fastapi.responses import JSONResponse
+    status = {"INVALID_URL": 400, "BLOCKED_HOST": 400, "NOT_FOUND": 404, "AUTH_REQUIRED": 401,
+              "AUTH_FAILED": 401, "RATE_LIMIT": 429, "CLONE_TIMEOUT": 504,
+              "TOO_LARGE": 413, "NETWORK": 502, "NO_SOURCE": 422, "CANCELLED": 400}.get(e.error_type, 502)
+    return JSONResponse(status_code=status, content=e.payload())
+
+
+@router.post("/analyze/github")
+def analyze_github(req: GithubRequest):
+    try:
+        return scan_repository(req.url, req.max_files, _predictor, req.resume_after)
+    except GithubError as e:
+        return _github_error_response(e)
+
+
+@router.post("/repository/validate")
+def repository_validate(req: UrlRequest):
+    try:
+        norm = normalize_url(req.url)
+        return {"success": True, **norm,
+                "url": f"https://github.com/{norm['owner']}/{norm['repo']}"}
+    except GithubError as e:
+        return _github_error_response(e)
+
+
+@router.post("/repository/scan")
+async def repository_scan(req: GithubRequest):
+    """Server-Sent-Events scan with real progress stages (stage, file i/N,
+    elapsed, cache hits) as the bounded thread pool completes each file."""
+    import asyncio
+    from fastapi.responses import StreamingResponse
+
+    async def event_stream():
+        queue: list = []
+
+        def collect(evt):                    # called from the sync generator
+            queue.append(evt)
+
+        def run_sync():
+            try:
+                for ev in scan_repository_stream(req.url, req.max_files, _predictor, req.resume_after,
+                                                 include_tests=req.include_tests,
+                                                 max_file_size_kb=req.max_file_size_kb):
+                    collect(ev)
+            except GithubError as e:
+                collect({"stage": "error", **e.payload()})
+
+        # bridge sync generator into async SSE without blocking the loop
+        import threading
+        done = threading.Event()
+
+        def worker():
+            run_sync()
+            done.set()
+
+        threading.Thread(target=worker, daemon=True).start()
+        emitted = 0
+        while not (done.is_set() and emitted >= len(queue)):
+            while emitted < len(queue):
+                evt = queue[emitted]
+                emitted += 1
+                yield f"data: {json.dumps(evt)}\n\n"
+                if evt["stage"] in ("done", "error"):
+                    return
+            await asyncio.sleep(0.05)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/repository/cancel")
+def repository_cancel(req: CancelRequest):
+    """Best-effort cooperative cancel for an in-progress /repository/scan -
+    the running scan's analyze loop checks this between file-chunks and
+    stops as a resumable partial scan (same path as a time-budget or
+    file-cap stop)."""
+    cancel_scan(req.scan_id)
+    return {"success": True}
+
+
+# ------------------------------------------------------------- fix workflow
+
+def _repair_scope(code: str, filename: str, language: str | None):
+    """Large-file repair (spec P1 §1): repairs are generated from LOCAL context
+    and verified against the same boundary-safe analysis slice that produced
+    the findings - never the whole 100k-line file per click. The PATCH itself
+    is still applied to the complete source (line numbers are slice-consistent
+    because the slice is a prefix of the file)."""
+    if code.count("\n") + 1 <= MAX_ANALYZE_LINES:
+        return code, None
+    sliced = _cut_at_module_boundary(code, MAX_ANALYZE_LINES)
+    meta = {"scope": "analyzed-slice",
+            "slice_lines": sliced.count("\n") + 1,
+            "total_lines": code.count("\n") + 1,
+            "note": "verification ran on the analyzed slice; the patch applies to the full source"}
+    return sliced, meta
+
+
+def _find_target(report, rule_id: str, line: int):
+    for f in report["findings"]:
+        if f["rule_id"] == rule_id and abs(f["line"] - line) <= 2:
+            return f
+    return None
+
+
+@router.post("/fix/generate")
+def fix_generate(req: FixRequest):
+    scope_code, scope_meta = _repair_scope(req.code, req.filename, req.language)
+    report = analyze_code(scope_code, req.filename, _predictor, req.language)
+    target = _find_target(report, req.rule_id, req.line)
+    if target is None:
+        raise HTTPException(status_code=404, detail="finding not found at that location")
+    # patch generation uses the finding + LOCAL lines; verification on the slice;
+    # the returned fixed_code is the FULL source with the patch applied
+    result = generate_and_verify(req.code, req.filename, target, req.language,
+                                 scope_code=scope_code, scope_report=report)
+    if scope_meta:
+        result.structured["verification_scope"] = scope_meta
+    try:  # fix history (best-effort)
+        storage.record_fix(req.rule_id, result.decision, result.before, result.after)
+    except Exception:
+        pass
+    return {
+        "success": True,                      # stable contract envelope
+        "decision": result.decision,          # compat: VERIFIED/REJECTED
+        "status": result.status,              # v6: 4-state
+        "confidence": result.confidence,
+        "reasons": result.reasons,
+        "warnings": result.warnings,
+        "before": result.before,
+        "after": result.after,
+        "changed_lines": result.changed_lines,
+        "description": result.patch.description if result.patch else None,
+        "patch_edits": result.patch.edits if result.patch else [],
+        "fixed_code": result.fixed_code,
+        "verification": result.structured,    # spec §8 structured JSON
+    }
+
+
+@router.post("/fix/verify")
+def fix_verify(req: FixRequest):
+    scope_code, scope_meta = _repair_scope(req.code, req.filename, req.language)
+    report = analyze_code(scope_code, req.filename, _predictor, req.language)
+    target = _find_target(report, req.rule_id, req.line)
+    if target is None:
+        raise HTTPException(status_code=404, detail="finding not found")
+    result = generate_and_verify(req.code, req.filename, target, req.language,
+                                 scope_code=scope_code, scope_report=report)
+    if scope_meta:
+        result.structured["verification_scope"] = scope_meta
+    return {"decision": result.decision, "reasons": result.reasons,
+            "before": result.before, "after": result.after}
+
+
+@router.post("/fix/all")
+def fix_all(req: FixAllRequest):
+    """Auto-fix every finding that passes verification.
+
+    Iterates findings in priority order; each VERIFIED / VERIFIED_WITH_WARNINGS
+    patch is applied cumulatively to the working copy; NEEDS_REVIEW / REJECTED
+    are skipped and reported with reasons. Never force-applies anything.
+    """
+    import logging
+    import time as _time
+    log = logging.getLogger("codeguardian")
+    current = req.code
+    scope_code, scope_meta = _repair_scope(req.code, req.filename, req.language)
+    t_start = _time.monotonic()
+    TIME_BUDGET = 150.0   # seconds; un-attempted findings are reported honestly
+    report = analyze_code(scope_code, req.filename, _predictor, req.language)
+    todo = [f for f in report["findings"] if f["type"] in ("security", "correctness", "bug")]
+    results = []
+    fixed = skipped = 0
+    for f in todo[: req.max_fixes]:
+        if any(r["rule_id"] == f["rule_id"] and r["line"] == f["line"] for r in results):
+            continue
+        if _time.monotonic() - t_start > TIME_BUDGET:
+            results.append({"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
+                            "status": "SKIPPED", "reasons": ["Batch time budget reached - fix not attempted (no code changed)"]})
+            continue
+        try:
+            res = generate_and_verify(current, req.filename, f, req.language,
+                                       scope_code=scope_code)
+        except Exception as e:  # never crash the batch
+            results.append({"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
+                            "status": "ERROR", "reasons": [f"Repair error: {e}"]})
+            continue
+        entry = {"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
+                 "status": res.status, "confidence": res.confidence,
+                 "reasons": res.reasons[:2]}
+        if res.status in ("VERIFIED", "VERIFIED_WITH_WARNINGS") and res.fixed_code:
+            current = res.fixed_code          # chain the verified patch
+            fixed += 1
+            entry["security_after"] = res.after.get("security")
+            log.info("[FIX-ALL] %s L%s -> %s", f["rule_id"], f["line"], res.status)
+        else:
+            skipped += 1
+        results.append(entry)
+    final_scope = _cut_at_module_boundary(current, MAX_ANALYZE_LINES) if scope_meta else current
+    final_report = analyze_code(final_scope, req.filename, _predictor, req.language) if fixed else report
+    return {
+        "success": True,
+        "fixed": fixed,
+        "skipped": skipped,
+        "results": results,
+        "fixed_code": current if fixed else None,
+        "before": {"security": report["summary"]["security_score"],
+                   "bug_probability": report["summary"]["bug_probability"],
+                   "findings": report["summary"]["counts"]["total"]},
+        "after": {"security": final_report["summary"]["security_score"],
+                  "bug_probability": final_report["summary"]["bug_probability"],
+                  "findings": final_report["summary"]["counts"]["total"]},
+    }
+
+
+# ------------------------------------------------------------- assistant
+
+@router.post("/chat")
+def chat(req: ChatRequest):
+    try:
+        return chat_respond(req.message, req.context)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"assistant failed: {e}")
+
+
+# ------------------------------------------------------------- runner
+
+@router.post("/code/run")
+def code_run(req: RunRequest):
+    result = run_isolated(req.code, req.timeout, req.stdin)
+    if result.get("stderr"):
+        result["error"] = parse_traceback(result["stderr"])
+    return result
+
+
+# ------------------------------------------------------------- autocomplete
+
+@router.post("/autocomplete")
+def autocomplete_endpoint(req: AutocompleteRequest):
+    return autocomplete(req.code, req.cursor)
+
+
+# ------------------------------------------------------------- history / repos
+
+@router.get("/history")
+def get_history(limit: int = Query(default=50, ge=1, le=200)):
+    return {"history": storage.history(limit)}
+
+
+@router.get("/repository/history")
+def get_repository_history(url: str, limit: int = Query(default=20, ge=1, le=50)):
+    """Past scans of this exact repo URL, newest first - powers the 'compare
+    against a previous scan' picker. Must be registered before
+    /repository/{repo_id} or FastAPI tries to parse "history" as an int."""
+    return {"history": storage.repository_history(url, limit)}
+
+
+@router.get("/repository/{repo_id}")
+def get_repo(repo_id: int):
+    data = storage.get_repository(repo_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="repository scan not found")
+    return data
+
+
+@router.get("/repository/{repo_id}/file")
+def get_repo_file(repo_id: int, path: str = Query(...)):
+    data = storage.get_repository(repo_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="repository scan not found")
+    content = data["files"].get(path)
+    if content is None:
+        raise HTTPException(status_code=404, detail="file not stored (capped or unsupported)")
+    scan = data.get("scan", {})
+    truncated = path in (scan.get("_viewer_truncated") or [])
+    return {"path": path, "content": content, "repository": data["repo"],
+            "truncated": truncated,
+            "notice": ("File content is partially available — it exceeds the 200 KB retrieval limit."
+                       if truncated else None)}
+
+
+# ------------------------------------------------------------- exports
+
+@router.post("/export/sarif")
+def export_sarif(req: SarifRequest):
+    report = req.report
+    sev_map = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
+    results = []
+    for f in report.get("findings", []):
+        results.append({
+            "ruleId": f["rule_id"],
+            "level": sev_map.get(f["severity"], "note"),
+            "message": {"text": f"{f['title']} — {f.get('fix_summary', '')} [{f.get('cwe', '')}]"},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": f.get("file") or report.get("filename", "snippet.py")},
+                    "region": {"startLine": f["line"], "endLine": f.get("end_line", f["line"])},
+                }
+            }],
+            "properties": {"security-severity": str(round(f.get("priority", 0) / 100, 3)),
+                           "cwe": f.get("cwe"), "confidence": f.get("confidence")},
+        })
+    return JSONResponse({
+        "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "CodeGuardian AI", "version": "2.0",
+                                 "informationUri": "https://github.com/codeguardian-ai"}},
+            "results": results,
+        }],
+    })
+
+
+@router.get("/rules")
+def rules():
+    """Every registered rule, read live from the rule files via `ast` - never
+    a hand-maintained count (the project's own docs previously disagreed
+    with each other and with the real number)."""
+    from ..analysis.rule_inventory import collect_rules
+    return {"rules": collect_rules()}
+
+
+@router.get("/languages")
+def languages():
+    def _ml_available(p) -> bool:
+        if p.name == "python":
+            return _predictor.available
+        if p.name == "c":
+            return _predictor.c_available
+        return False
+
+    return {
+        "languages": [
+            {"name": p.name, "display": p.display,
+             "extensions": sorted(p.extensions), "ml_enabled": p.ml_enabled,
+             "ml_available": _ml_available(p)}
+            for p in PACKS.values()
+        ]
+    }
+
+
+@router.get("/samples")
+def samples():
+    return {"samples": SAMPLES}
+
+
+@router.get("/model/info")
+def model_info():
+    comparison = None
+    comp_path = Path(__file__).resolve().parent.parent / "models" / "comparison.json"
+    if comp_path.exists():
+        try:
+            comparison = json.loads(comp_path.read_text())
+        except Exception:
+            comparison = None
+
+    python_card = {
+        "name": "XGBoost (gradient boosted trees) over Tree-sitter AST features",
+        "available": _predictor.available,
+        "data_source": "synthetic bug-injection data (see app/ml/dataset.py)",
+        "metrics": _predictor.metrics,
+        "feature_importance": _predictor.importance,
+        "comparison": comparison,
+    }
+    c_card = {
+        "name": (f"{_predictor.c_metrics.get('model', 'ML model')} over Tree-sitter AST features (calibrated)"
+                if _predictor.c_available else
+                "Heuristic structural scoring + Tree-sitter AST (no trained model loaded)"),
+        "available": _predictor.c_available,
+        "data_source": ("DiverseVul (real open-source C/C++ vulnerability fix commits)"
+                        if _predictor.c_available else None),
+        "metrics": _predictor.c_metrics,
+        "feature_importance": _predictor.c_metrics.get("feature_importance", []),
+        "comparison": None,
+    }
+    heuristic_card = {
+        "name": "Heuristic structural scoring + Tree-sitter AST (no trained model for this language)",
+        "available": True,
+        "data_source": None,
+        "metrics": {},
+        "feature_importance": [],
+        "comparison": None,
+    }
+    languages = {"python": python_card, "c": c_card}
+    for p in PACKS.values():
+        if p.name not in languages:
+            languages[p.name] = heuristic_card
+
+    return {
+        # top-level fields are the Python model (unchanged - back-compat for
+        # existing callers that predate per-language models)
+        **python_card,
+        "languages": languages,
+    }
