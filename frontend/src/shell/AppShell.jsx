@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react'
-import { Outlet, useNavigate } from 'react-router-dom'
+import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { TopBar } from './TopBar.jsx'
 import { LeftNav } from './LeftNav.jsx'
 import { Breadcrumbs } from './Breadcrumbs.jsx'
 import { CommandPalette } from './CommandPalette.jsx'
 import Assistant from '../components/Assistant.jsx'
+import ErrorBoundary from '../ErrorBoundary.jsx'
 import { useAppState } from '../state/AppStateContext.jsx'
 
 export function AppShell() {
@@ -12,6 +13,7 @@ export function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [assistantOpen, setAssistantOpen] = useState(false)
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const { code, filename, report, activeFinding, jump } = useAppState()
 
   useEffect(() => {
@@ -35,7 +37,9 @@ export function AppShell() {
             <Breadcrumbs />
           </div>
           <div className="p-6">
-            <Outlet />
+            <ErrorBoundary scope="page" resetKey={pathname}>
+              <Outlet />
+            </ErrorBoundary>
           </div>
         </main>
       </div>
@@ -48,7 +52,7 @@ export function AppShell() {
         context={{ code, filename, report, selectedFinding: activeFinding }}
         onAction={(a) => {
           if (a.type === 'run-code') {
-            navigate('/run')
+            navigate('/analyze')
           } else if (a.type === 'open-fix' && a.payload) {
             jump(a.payload)
             navigate('/analyze')

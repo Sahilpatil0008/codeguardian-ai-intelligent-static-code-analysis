@@ -71,7 +71,8 @@ def cmd_scan(args: argparse.Namespace) -> int:
                         "bug_probability": report["summary"]["bug_probability"],
                         "security_score": report["summary"]["security_score"],
                         "quality": report["quality"]["score"]})
-        if RANK[risk] >= threshold or (min_score and report["summary"]["security_score"] < min_score):
+        score = report["summary"]["security_score"]
+        if RANK[risk] >= threshold or (min_score and score is not None and score < min_score):
             breached = True
         else:
             passed_files += 1
@@ -100,7 +101,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
         for r in results:
             col = COLOR.get(r["risk"], "")
             findings = r["counts"]["total"]
-            print(f"  {col}[{r['risk']:<8}]{RESET} {r['file']:<50} {findings} finding(s)  score={r['security_score']}  quality={r['quality']}  P(bug)={r['bug_probability']:.0%}")
+            bug_p = "N/A" if r["bug_probability"] is None else f"{r['bug_probability']:.0%}"
+            score_s = "N/A" if r["security_score"] is None else r["security_score"]
+            quality_s = "N/A" if r["quality"] is None else r["quality"]
+            print(f"  {col}[{r['risk']:<8}]{RESET} {r['file']:<50} {findings} finding(s)  score={score_s}  quality={quality_s}  P(bug)={bug_p}")
         print(f"\n  gate: fail-on={fail_on.upper()}" + (f", min-score={min_score}" if min_score else ""))
         print(f"  {passed_files}/{len(results)} files passed the gate")
         print(f"  {'\u274c BUILD BLOCKED - risk threshold breached' if breached else '\u2705 BUILD PASSED'}\n")

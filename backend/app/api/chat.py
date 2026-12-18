@@ -186,7 +186,7 @@ def _agent_concept_probability(message, report, code, filename) -> dict:
     not a dump of the current file's numbers - _agent_risk already covers
     'why is my score low' / 'what's my risk', which is a different question."""
     extra = ""
-    if report:
+    if report and report["summary"].get("bug_probability") is not None:
         bp = report["summary"]["bug_probability"]
         lang = report.get("language", "python")
         model = report.get("model", {})
@@ -194,6 +194,8 @@ def _agent_concept_probability(message, report, code, filename) -> dict:
         extra = (f"\n\nFor `{report['filename']}` right now: **{bp:.0%}**, from {source}. "
                 f"See the Models page for the base rate of the training data it was compared against — "
                 f"a {bp:.0%} reading only means something relative to that base rate, not against 50%.")
+    elif report:
+        extra = f"\n\n`{report['filename']}` does not currently parse, so there is no bug probability for it yet."
     return {
         "reply": ("**Bug probability** is the trained model's estimated likelihood, from structural AST "
                   "features alone (complexity, nesting, branching, exception handling, risky calls, ...), "
@@ -212,6 +214,13 @@ def _agent_concept_probability(message, report, code, filename) -> dict:
 def _agent_risk(message, report, code, filename) -> dict:
     if not report:
         return _no_context()
+    if report["summary"].get("security_score") is None:
+        return {
+            "reply": (f"**`{report['filename']}` does not parse.** There is no security score, "
+                      "quality score or bug probability to explain yet - fix the syntax error "
+                      "shown in the findings list and re-analyze first."),
+            "agent": "risk", "actions": [],
+        }
     quality = compute_quality(report["metrics"], report["summary"])
     risk = overall_risk(quality, report["summary"])
     dims = quality["dimensions"]

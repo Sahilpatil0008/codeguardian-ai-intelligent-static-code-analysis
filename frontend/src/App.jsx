@@ -10,7 +10,6 @@ import HotspotsPage from './pages/HotspotsPage.jsx'
 import QualityPage from './pages/QualityPage.jsx'
 import Repository from './pages/Repository.jsx'
 import RepositoryDetail from './pages/RepositoryDetail.jsx'
-import RunCode from './pages/RunCode.jsx'
 import HistoryPage from './pages/HistoryPage.jsx'
 import Rules from './pages/Rules.jsx'
 import Models from './pages/Models.jsx'
@@ -30,7 +29,6 @@ export default function App() {
             <Route path="/quality" element={<QualityPage />} />
             <Route path="/repository" element={<Repository />} />
             <Route path="/repository/:id" element={<RepositoryDetail />} />
-            <Route path="/run" element={<RunCode />} />
             <Route path="/history" element={<HistoryPage />} />
             <Route path="/rules" element={<Rules />} />
             <Route path="/models" element={<Models />} />

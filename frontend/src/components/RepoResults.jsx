@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { formatPercent, formatScore } from '../lib/format.js'
 
 const RISK_GAUGE_COLOR = { CRITICAL: '#f43f5e', HIGH: '#fb923c', MEDIUM: '#facc15', LOW: '#34d399' }
 const LANG_COLOR = { python: '#38bdf8', javascript: '#facc15', c: '#fb923c' }
@@ -74,7 +75,7 @@ export default function RepoResults({ repo, onDone }) {
                   <div className="finding-title mono" style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>{f.file}</div>
                   <div className="finding-meta">
                     <span style={{ color: LANG_COLOR[f.language] || 'var(--muted)' }}>{f.language}</span>
-                    {' '}· score {f.security_score}/100 · {f.counts.total} finding(s) · P {Math.round(f.bug_probability * 100)}%
+                    {' '}· score {formatScore(f.security_score)}/100 · {f.counts.total} finding(s) · P {formatPercent(f.bug_probability)}
                   </div>
                 </div>
                 <span className="chev">▶</span>

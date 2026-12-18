@@ -143,7 +143,6 @@ async function main() {
   if (await pySampleBtn.count()) { await pySampleBtn.click(); await page.waitForTimeout(200) }
 
   await setEditorCode('print(2 + 2)\n')
-  await navigateInApp(page, '/run')
   await page.waitForTimeout(300)
   const runBtn = page.getByRole('button', { name: /Run Code/i })
   if (await runBtn.count()) {
@@ -156,9 +155,7 @@ async function main() {
     await page.screenshot({ path: join(OUT_DIR, '04_run_code_success.png'), fullPage: true })
 
     // Timeout case: infinite loop should stop with a clear message, not hang.
-    await navigateInApp(page, '/analyze')
     await setEditorCode('while True:\n    pass\n')
-    await navigateInApp(page, '/run')
     await page.waitForTimeout(300)
     await page.getByRole('button', { name: /Run Code/i }).click()
     await page.waitForSelector('.run-status', { timeout: 20000 }).catch(() => {})

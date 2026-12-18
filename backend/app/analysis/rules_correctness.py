@@ -186,6 +186,202 @@ def _rule_param_division(result: ParseResult) -> list[Finding]:
     return out
 
 
+def _enclosing_try_catches(node, names: set[str], source: bytes) -> bool:
+    """True if `node` is lexically inside a try_statement whose except
+    clause(s) would catch any of `names`, or is a bare `except:`."""
+    cur = node.parent
+    while cur is not None:
+        if cur.type == "try_statement":
+            for n, _ in walk(cur):
+                if n.type == "except_clause":
+                    txt = node_text(n, source)
+                    if "except:" in txt.replace(" ", "") or any(nm in txt for nm in names):
+                        return True
+        cur = cur.parent
+    return False
+
+
+def _rule_unguarded_numeric_input(result: ParseResult) -> list[Finding]:
+    """`int(input(...))` / `float(input(...))` - or `x = input(...)` later
+    converted with int()/float() - without a try/except for ValueError.
+    Non-numeric input (empty line, letters) raises ValueError and crashes."""
+    out = []
+    functions = find_functions(result.tree, result.source)
+    scope_text = {fn.node.id: node_text(fn.node, result.source) for fn in functions}
+    module_text = node_text(result.tree.root_node, result.source)
+
+    def _enclosing_fn_text(n):
+        cur = n.parent
+        while cur is not None:
+            if cur.type == "function_definition":
+                return scope_text.get(cur.id, module_text)
+            cur = cur.parent
+        return module_text
+
+    for n, _ in walk(result.tree.root_node):
+        if n.type != "call" or call_name(n, result.source) not in {"int", "float"}:
+            continue
+        args = n.child_by_field_name("arguments")
+        if args is None:
+            continue
+        first_arg = next((c for c in args.named_children), None)
+        if first_arg is None:
+            continue
+        from_input = False
+        if first_arg.type == "call" and call_name(first_arg, result.source) == "input":
+            from_input = True
+        elif first_arg.type == "identifier":
+            name = node_text(first_arg, result.source)
+            fn_text = _enclosing_fn_text(n)
+            if re.search(rf"\b{re.escape(name)}\s*=\s*input\s*\(", fn_text):
+                from_input = True
+        if not from_input:
+            continue
+        if _enclosing_try_catches(n, {"ValueError", "Exception", "BaseException"}, result.source):
+            continue
+        fname = call_name(n, result.source)
+        out.append(Finding(
+            "CG-C105", "bug",
+            f"Unguarded {fname}(input(...)) - raises ValueError on non-numeric input",
+            "medium", _line(n), _end(n), _snippet(result, _line(n)),
+            "CWE-20", 0.85))
+    return out
+
+
+_MATH_UNSAFE = {
+    "math.sqrt": "negative", "sqrt": "negative",
+    "math.log": "non-positive", "log": "non-positive",
+    "math.log2": "non-positive", "log2": "non-positive",
+    "math.log10": "non-positive", "log10": "non-positive",
+}
+
+
+def _rule_math_domain(result: ParseResult) -> list[Finding]:
+    """math.sqrt()/math.log() on an argument that is not a known-safe
+    literal and has no visible guard - raises ValueError at runtime for
+    negative (sqrt) or non-positive (log) input."""
+    module_text = node_text(result.tree.root_node, result.source)
+    bare_imported = bool(re.search(r"from\s+math\s+import\b", module_text))
+    functions = find_functions(result.tree, result.source)
+    scope_text = {fn.node.id: node_text(fn.node, result.source) for fn in functions}
+
+    def _enclosing_fn_text(n):
+        cur = n.parent
+        while cur is not None:
+            if cur.type == "function_definition":
+                return scope_text.get(cur.id, module_text)
+            cur = cur.parent
+        return module_text
+
+    out = []
+    for n, _ in walk(result.tree.root_node):
+        if n.type != "call":
+            continue
+        fname = call_name(n, result.source)
+        if fname not in _MATH_UNSAFE:
+            continue
+        if fname in {"sqrt", "log", "log2", "log10"} and not bare_imported:
+            continue
+        args = n.child_by_field_name("arguments")
+        if args is None:
+            continue
+        first_arg = next((c for c in args.named_children), None)
+        if first_arg is None:
+            continue
+        if first_arg.type == "integer" or first_arg.type == "float":
+            try:
+                val = float(node_text(first_arg, result.source))
+                if val >= 0:
+                    continue   # known-safe literal
+            except ValueError:
+                pass
+        fn_text = _enclosing_fn_text(n)
+        if first_arg.type == "identifier":
+            name = node_text(first_arg, result.source)
+            if re.search(rf"if\s+{re.escape(name)}\s*(>=|>|<|<=)\s*0", fn_text):
+                continue
+        if _enclosing_try_catches(n, {"ValueError", "Exception", "BaseException"}, result.source):
+            continue
+        domain = _MATH_UNSAFE[fname]
+        out.append(Finding(
+            "CG-C106", "bug",
+            f"{fname}(...) called with an unchecked argument - raises ValueError for {domain} input",
+            "medium", _line(n), _end(n), _snippet(result, _line(n)),
+            "CWE-20", 0.8))
+    return out
+
+
+def _rule_unused_import(result: ParseResult) -> list[Finding]:
+    """A module-level import whose bound name never appears again in the
+    file (textual occurrence count - conservative: shadowing elsewhere
+    just suppresses the finding rather than risking a false positive)."""
+    root = result.tree.root_node
+    full_text = node_text(root, result.source)
+    out = []
+    for n in root.named_children:
+        if n.type not in {"import_statement", "import_from_statement"}:
+            continue
+        names: list[str] = []
+        if n.type == "import_statement":
+            for clause in n.children:
+                if clause.type == "dotted_name" and clause.children:
+                    names.append(node_text(clause.children[0], result.source))
+                elif clause.type == "aliased_import":
+                    alias = clause.child_by_field_name("alias")
+                    if alias is not None:
+                        names.append(node_text(alias, result.source))
+        else:
+            module_name = n.child_by_field_name("module_name")
+            if module_name is not None and node_text(module_name, result.source) == "__future__":
+                continue
+            module_name_id = module_name.id if module_name is not None else None
+            for c in n.children:
+                if c.type == "aliased_import":
+                    alias = c.child_by_field_name("alias")
+                    if alias is not None:
+                        names.append(node_text(alias, result.source))
+                elif c.type == "wildcard_import":
+                    continue   # `from x import *` - nothing specific to track
+                elif c.type in {"dotted_name", "identifier"} and c.id != module_name_id:
+                    names.append(node_text(c, result.source))
+        for name in names:
+            if name.startswith("_") or name == "*":
+                continue
+            if len(re.findall(rf"\b{re.escape(name)}\b", full_text)) <= 1:
+                out.append(Finding(
+                    "CG-Q304", "quality", f"Unused import '{name}'",
+                    "low", _line(n), _end(n), _snippet(result, _line(n)), "", 0.7))
+    return out
+
+
+def _rule_unused_variable(result: ParseResult) -> list[Finding]:
+    """A local variable assigned with `=` but never read again in the same
+    function. Tuple/attribute/subscript targets and names starting with
+    `_` are skipped (common "intentionally ignored" convention)."""
+    out = []
+    for fn in find_functions(result.tree, result.source):
+        body = fn.node.child_by_field_name("body") or fn.node
+        write_only: dict[str, int] = {}
+        read_names: set[str] = set()
+        for n, _ in walk(body):
+            if n.type == "identifier":
+                parent = n.parent
+                left = parent.child_by_field_name("left") if parent is not None else None
+                if (parent is not None and parent.type == "assignment"
+                        and left is not None and left.id == n.id):
+                    name = node_text(n, result.source)
+                    write_only.setdefault(name, n.start_point[0] + 1)
+                else:
+                    read_names.add(node_text(n, result.source))
+        for name, line in write_only.items():
+            if name.startswith("_") or name in read_names:
+                continue
+            out.append(Finding(
+                "CG-Q305", "quality", f"Variable '{name}' is assigned but never used",
+                "low", line, line, _snippet(result, line), "", 0.75))
+    return out
+
+
 RULES = [
     _rule_param_division,
     _rule_division_by_zero,
@@ -193,6 +389,10 @@ RULES = [
     _rule_range_len,
     _rule_string_concat_loop,
     _rule_undefined_lookup,
+    _rule_unguarded_numeric_input,
+    _rule_math_domain,
+    _rule_unused_import,
+    _rule_unused_variable,
 ]
 
 

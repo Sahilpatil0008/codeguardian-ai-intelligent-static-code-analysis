@@ -12,7 +12,6 @@ const LABELS = {
   history: 'History',
   rules: 'Rules',
   models: 'Models',
-  run: 'Run Code',
   settings: 'Settings',
   'design-system': 'Design System',
 }

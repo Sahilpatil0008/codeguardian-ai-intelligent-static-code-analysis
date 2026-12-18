@@ -206,7 +206,7 @@ export function RepoExplorer({ repo }) {
 
   const risky = useMemo(
     () => [...(repo.files || [])].filter((f) => f.counts.total > 0)
-      .sort((a, b) => b.counts.total - a.counts.total || a.security_score - b.security_score).slice(0, 5),
+      .sort((a, b) => b.counts.total - a.counts.total || (a.security_score ?? 0) - (b.security_score ?? 0)).slice(0, 5),
     [repo])
 
   return (
@@ -230,7 +230,7 @@ export function RepoExplorer({ repo }) {
               {risky.map((f) => (
                 <button key={f.file} className="rt-risky-row" onClick={() => open(f)}>
                   <span className="mono">{f.file.split('/').pop()}</span>
-                  <span className="rt-risky-meta">{f.counts.total} findings · sec {f.security_score}</span>
+                  <span className="rt-risky-meta">{f.counts.total} findings · sec {f.security_score ?? 'N/A'}</span>
                 </button>
               ))}
             </div>
@@ -266,7 +266,7 @@ export function RepoExplorer({ repo }) {
                   </span>
                 ) : <span className="rt-why">{cls || 'not analyzed'}</span>}
                 <span className="rex-vmeta">
-                  sec {selected.security_score} · quality {selected.quality} · P {Math.round((selected.bug_probability || 0) * 100)}%
+                  sec {selected.security_score ?? 'N/A'} · quality {selected.quality ?? 'N/A'} · P {selected.bug_probability == null ? 'N/A' : `${Math.round(selected.bug_probability * 100)}%`}
                 </span>
                 <span className="rex-vactions">
                   <button className="act-btn" onClick={copy} disabled={!content}>{copied ? '✓ Copied' : '⧉ Copy'}</button>

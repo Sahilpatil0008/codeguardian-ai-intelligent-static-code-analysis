@@ -53,6 +53,9 @@ def analyze_code(
 
     result = parse_code(code) if pack.name == "python" else pack.parse(code)
 
+    if result.had_errors:
+        return _syntax_error_report(result, pack, filename)
+
     # ---- 1. rule engine FIRST (security + correctness) so hotspots can
     #         separate ML defect probability from SECURITY risk
     runner = _rule_module_for(pack)
@@ -203,6 +206,99 @@ def analyze_code(
         "model": _model_block(pack, predictor),
     }
     report["summary"]["ai_summary"] = overall_summary(report)
+    return report
+
+
+def _syntax_error_report(result, pack: LanguagePack, filename: str) -> dict:
+    """A file that does not parse gets NO rule engine, NO ML prediction and
+    NO numeric score - those all assume a valid AST. It must never read as
+    100/A (or any other real-looking number); every numeric field that would
+    normally come from analysis is None, and the grade is the literal string
+    'N/A' with the reason spelled out in the risk reasons and AI summary."""
+    import uuid
+
+    text = result.source.decode("utf-8", errors="replace")
+    all_lines = text.splitlines()
+
+    def _line_text(n: int) -> str:
+        return all_lines[n - 1] if 0 < n <= len(all_lines) else ""
+
+    findings = []
+    seen: dict[str, int] = {}
+    for err in result.errors:
+        base = f"syntax-error:{err['line']}"
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        findings.append({
+            "rule_id": "syntax-error",
+            "type": "bug",
+            "title": "Syntax error",
+            "severity": "critical",
+            "line": err["line"],
+            "end_line": err["line"],
+            "snippet": _line_text(err["line"]),
+            "cwe": "",
+            "confidence": 1.0,
+            "where": f"{filename}:{err['line']}:{err['col']}",
+            "explanation": (f"The file does not parse: {err['message']} at line {err['line']}, "
+                           f"column {err['col']}."),
+            "why": ("Security rules, correctness rules and the ML defect model all require a valid "
+                   "AST, so none of them ran on this file - there is no security score, quality "
+                   "score or bug probability until this is fixed."),
+            "fix_summary": f"Fix the syntax error ({err['message']}) so the file parses, then re-analyze.",
+            "fix_code": "# Fix the syntax error at the location above, then click Analyze again.",
+            "references": [],
+            "id": base if n == 0 else f"{base}#{n + 1}",
+        })
+
+    first = result.errors[0]
+    counts = {"critical": len(findings), "high": 0, "medium": 0, "low": 0, "total": len(findings)}
+    summary = {
+        "bug_probability": None,
+        "risk_level": "CRITICAL",
+        "security_score": None,
+        "grade": "N/A",
+        "counts": counts,
+        "ai_summary": [
+            f"WHAT IS WRONG — the file does not parse: {len(findings)} syntax error(s), starting at "
+            f"line {first['line']}, column {first['col']} ({first['message']}).",
+            "WHY IT MATTERS — the rule engine, correctness checks and the ML defect model all "
+            "require a valid AST. None of them ran, so there is no security score, quality score "
+            "or bug probability to show for this file - not a 0, not a 100, just not computable.",
+            "WHAT TO DO — fix the syntax error(s) listed above and re-analyze. A fix will only be "
+            "offered once the patched code parses and re-analysis passes.",
+        ],
+    }
+    metrics = {
+        "lines": len(all_lines),
+        "code_lines": sum(1 for l in all_lines if l.strip()),
+    }
+    report = {
+        "analysis_id": uuid.uuid4().hex[:12],
+        "filename": filename,
+        "language": pack.name,
+        "analyzer": "CodeGuardian AI 3.0",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "parse_ok": False,
+        "syntax_error_lines": result.error_lines,
+        "syntax_errors": result.errors,
+        "summary": summary,
+        "quality": {
+            "score": None,
+            "grade": "N/A",
+            "dimensions": {"maintainability": None, "complexity": None, "security": None,
+                          "reliability": None, "documentation": None},
+            "documentation_evidence": "unavailable",
+            "formula": {"overall": None, "weights_source": None, "notes": {}},
+        },
+        "risk": {"overall_score": None, "verdict": "N/A",
+                 "reasons": ["file does not parse - fix the syntax error(s) to get a risk assessment"]},
+        "metrics": metrics,
+        "findings": findings,
+        "hotspots": [],
+        "model": {"name": None, "data_source": None, "available": False,
+                  "test_metrics": {}, "dataset": {}, "model_version": None},
+    }
     return report
 
 

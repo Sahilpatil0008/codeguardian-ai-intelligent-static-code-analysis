@@ -53,22 +53,85 @@ class ParseResult:
     source: bytes
     had_errors: bool = False
     error_lines: list[int] = field(default_factory=list)
+    errors: list[dict] = field(default_factory=list)   # [{line, col, message}], 1-based
+
+
+_PY_COLON_KEYWORDS = {"if", "elif", "else", "for", "while", "def", "class", "try",
+                      "except", "finally", "with", "async"}
+
+
+def _describe_py_syntax_error(msg: str, text: str) -> str:
+    """Turn CPython's compile() SyntaxError message into something that reads
+    well next to a line/column pointer, e.g. 'expected ':' to end the if
+    statement' instead of the bare 'expected ':''."""
+    stripped = (text or "").strip()
+    first_word = stripped.split()[0] if stripped else ""
+    if msg == "expected ':'" and first_word in _PY_COLON_KEYWORDS:
+        kw = "async def" if first_word == "async" else first_word
+        return f"expected ':' to end the '{kw}' statement"
+    return msg
+
+
+def _python_syntax_errors(source_text: str) -> list[dict]:
+    """Use CPython's own compiler (compile(), never exec()) as the source of
+    truth for Python syntax errors: it gives exact line/column and messages
+    ('expected 'colon'', ''[' was never closed', 'unindent does not match any
+    outer indentation level') that tree-sitter's error-recovery parser does
+    not reliably produce - tree-sitter often just emits one big ERROR span."""
+    try:
+        compile(source_text, "<snippet>", "exec", dont_inherit=True)
+        return []
+    except SyntaxError as e:
+        line = e.lineno or 1
+        col = e.offset or 1
+        kind = "Indentation error" if isinstance(e, IndentationError) else "Syntax error"
+        message = f"{kind}: {_describe_py_syntax_error(e.msg, e.text)}"
+        return [{"line": line, "col": col, "message": message}]
+    except (ValueError, RecursionError):
+        return []
+
+
+def _generic_syntax_errors(root_node: Node) -> list[dict]:
+    """Language-agnostic fallback: walk tree-sitter's error-recovery tree and
+    report every ERROR/MISSING node as a syntax error with exact line/col."""
+    out: list[dict] = []
+
+    def _collect(node: Node) -> None:
+        if node.is_missing:
+            out.append({
+                "line": node.start_point[0] + 1,
+                "col": node.start_point[1] + 1,
+                "message": f"expected '{node.type}'",
+            })
+        elif node.type == "ERROR":
+            out.append({
+                "line": node.start_point[0] + 1,
+                "col": node.start_point[1] + 1,
+                "message": "unexpected syntax",
+            })
+        for child in node.children:
+            _collect(child)
+
+    _collect(root_node)
+    out.sort(key=lambda e: (e["line"], e["col"]))
+    return out
 
 
 def parse_code(source: str) -> ParseResult:
     """Parse Python source into a Tree-sitter AST."""
+    source_text = source if isinstance(source, str) else source.decode("utf-8", errors="replace")
     src = source.encode("utf-8") if isinstance(source, str) else source
     tree = _parser().parse(src)
-    errors: list[int] = []
 
-    def _collect_errors(node: Node) -> None:
-        if node.type == "ERROR" or node.is_missing:
-            errors.append(node.start_point[0] + 1)
-        for child in node.children:
-            _collect_errors(child)
-
-    _collect_errors(tree.root_node)
-    return ParseResult(tree=tree, source=src, had_errors=bool(errors), error_lines=sorted(set(errors)))
+    errors = _python_syntax_errors(source_text)
+    if not errors:
+        # compile() agreed with tree-sitter's recovery parse (no SyntaxError);
+        # still fall back to the generic scan in case tree-sitter flags
+        # something compile() does not (defensive, not expected in practice).
+        errors = _generic_syntax_errors(tree.root_node)
+    error_lines = sorted({e["line"] for e in errors})
+    return ParseResult(tree=tree, source=src, had_errors=bool(errors),
+                       error_lines=error_lines, errors=errors)
 
 
 def walk(node: Node, max_depth: int = 200) -> Iterator[tuple[Node, int]]:

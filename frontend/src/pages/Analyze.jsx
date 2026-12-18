@@ -3,6 +3,8 @@ import { ShieldCheck, Sparkles } from 'lucide-react'
 import { useAppState } from '../state/AppStateContext.jsx'
 import { PageHeader } from '../shell/PageHeader.jsx'
 import Editor from '../components/Editor.jsx'
+import RunPanel from '../components/RunPanel.jsx'
+import ErrorBoundary from '../ErrorBoundary.jsx'
 import ScoreGauge from '../components/ScoreGauge.jsx'
 import Findings from '../components/Findings.jsx'
 import Hotspots from '../components/Hotspots.jsx'
@@ -13,6 +15,7 @@ import { Button } from '../components/ui/Button.jsx'
 import { Drawer } from '../components/ui/Drawer.jsx'
 import { WalkthroughPanel } from '../components/codeviewer/WalkthroughPanel.jsx'
 import { IssueDetailPane } from '../components/issues/IssueDetailPane.jsx'
+import { formatPercent, formatScore } from '../lib/format.js'
 
 const SEV_COLOR = { critical: 'var(--critical)', high: 'var(--high)', medium: 'var(--medium)', low: 'var(--low)' }
 const RISK_GAUGE_COLOR = { CRITICAL: '#f43f5e', HIGH: '#fb923c', MEDIUM: '#facc15', LOW: '#34d399' }
@@ -28,13 +31,17 @@ export default function Analyze() {
     samples, activeSample, loadSample, code, setCode, setActiveSample,
     filename, language, report, loading, error,
     runAnalysis, runAnalysisWith, jump, explainFinding, recordFixAttempt, fixAttempts,
-    activeFindingId, jumpLine, runtimeFinding, isStale,
+    activeFindingId, jumpLine, runtimeFinding, isStale, setRuntimeFinding,
   } = useAppState()
   const [detail, setDetail] = useState(null) // { issue, tab } | null
 
   return (
     <div className="space-y-5">
-      {report && !isStale && <WalkthroughPanel report={report} filename={filename} />}
+      {report && !isStale && (
+        <ErrorBoundary scope="panel" label="Walkthrough" resetKey={report.analysis_id}>
+          <WalkthroughPanel report={report} filename={filename} />
+        </ErrorBoundary>
+      )}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
       <section className="panel">
         <PageHeader
@@ -80,6 +87,9 @@ export default function Analyze() {
           </span>
         </div>
         {error && <div className="err-banner">{error}</div>}
+        <ErrorBoundary scope="panel" label="Run Code">
+          <RunPanel code={code} filename={filename} onRuntimeError={setRuntimeFinding} collapsible />
+        </ErrorBoundary>
       </section>
 
       <section className="space-y-5">
@@ -97,23 +107,25 @@ export default function Analyze() {
           </div>
         ) : (
           <>
+            <ErrorBoundary scope="panel" label="Score summary" resetKey={report.analysis_id}>
             <div className="panel">
               <div className="score-grid">
                 <div className="score-cell">
                   <div className="caption">Bug Probability</div>
                   <div className="gauge-wrap" style={{ marginTop: 8 }}>
                     <ScoreGauge
-                      value={report.summary.bug_probability * 100}
+                      value={(report.summary.bug_probability ?? 0) * 100}
                       label="P(defect)"
-                      color={RISK_GAUGE_COLOR[report.summary.risk_level]}
-                      display={`${Math.round(report.summary.bug_probability * 100)}%`}
+                      color={RISK_GAUGE_COLOR[report.summary.risk_level] || RISK_GAUGE_COLOR.LOW}
+                      display={formatPercent(report.summary.bug_probability)}
                     />
                   </div>
                 </div>
                 <div className="score-cell">
                   <div className="caption">Security Score</div>
                   <div className="gauge-wrap" style={{ marginTop: 8 }}>
-                    <ScoreGauge value={report.summary.security_score} label={`/ 100 · grade ${report.summary.grade}`} color="#22d3ee" />
+                    <ScoreGauge value={report.summary.security_score ?? 0} label={`/ 100 · grade ${report.summary.grade}`}
+                                color="#22d3ee" display={formatScore(report.summary.security_score)} />
                   </div>
                 </div>
                 <div className="score-cell">
@@ -148,47 +160,58 @@ export default function Analyze() {
                 })}
               </div>
             </div>
+            </ErrorBoundary>
 
-            {report.quality && <QualityPanel quality={report.quality} />}
+            {report.quality && (
+              <ErrorBoundary scope="panel" label="Code Quality" resetKey={report.analysis_id}>
+                <QualityPanel quality={report.quality} />
+              </ErrorBoundary>
+            )}
 
-            <div className="panel">
-              <div className="panel-head">
-                Findings
-                <FixAllButton />
+            <ErrorBoundary scope="panel" label="Findings" resetKey={report.analysis_id}>
+              <div className="panel">
+                <div className="panel-head">
+                  Findings
+                  <FixAllButton />
+                </div>
+                <FixAllStatus />
+                {report?.large_file && (
+                  <div className="stale-banner" style={{ borderColor: 'rgba(124,197,232,.4)', color: 'var(--cyan)', background: 'rgba(124,197,232,.07)' }}>
+                    ✓ Complete chunked analysis — all {report.large_file.total_lines.toLocaleString()} lines processed in {report.large_file.chunks} chunks. No lines skipped.
+                  </div>
+                )}
+                {isStale && (
+                  <div className="stale-banner">
+                    ⚠ Code changed since analysis — findings above may not match the editor.
+                    <button className="act-btn primary" style={{ marginLeft: 10 }} onClick={runAnalysis}>↻ Re-analyze</button>
+                  </div>
+                )}
+                <Findings
+                  findings={report.findings}
+                  onJump={jump}
+                  onExplain={explainFinding}
+                  code={code}
+                  filename={filename}
+                  stale={isStale}
+                  onAttempt={recordFixAttempt}
+                  onApplyFix={(fixed) => { setCode(fixed); setActiveSample(null); runAnalysisWith(fixed) }}
+                />
               </div>
-              <FixAllStatus />
-              {report?.large_file && (
-                <div className="stale-banner" style={{ borderColor: 'rgba(124,197,232,.4)', color: 'var(--cyan)', background: 'rgba(124,197,232,.07)' }}>
-                  ✓ Complete chunked analysis — all {report.large_file.total_lines.toLocaleString()} lines processed in {report.large_file.chunks} chunks. No lines skipped.
-                </div>
-              )}
-              {isStale && (
-                <div className="stale-banner">
-                  ⚠ Code changed since analysis — findings above may not match the editor.
-                  <button className="act-btn primary" style={{ marginLeft: 10 }} onClick={runAnalysis}>↻ Re-analyze</button>
-                </div>
-              )}
-              <Findings
-                findings={report.findings}
-                onJump={jump}
-                onExplain={explainFinding}
-                code={code}
-                filename={filename}
-                stale={isStale}
-                onAttempt={recordFixAttempt}
-                onApplyFix={(fixed) => { setCode(fixed); setActiveSample(null); runAnalysisWith(fixed) }}
-              />
-            </div>
+            </ErrorBoundary>
 
-            <div className="panel">
-              <div className="panel-head"><span className="ico">🔥</span> ML Hotspots — per-function defect probability</div>
-              <Hotspots hotspots={report.hotspots} onJump={() => {}} />
-            </div>
+            <ErrorBoundary scope="panel" label="ML Hotspots" resetKey={report.analysis_id}>
+              <div className="panel">
+                <div className="panel-head"><span className="ico">🔥</span> ML Hotspots — per-function defect probability</div>
+                <Hotspots hotspots={report.hotspots} onJump={() => {}} />
+              </div>
+            </ErrorBoundary>
 
-            <div className="panel">
-              <div className="panel-head"><span className="ico">📊</span> Code Metrics (AST-derived)</div>
-              <Metrics metrics={report.metrics} />
-            </div>
+            <ErrorBoundary scope="panel" label="Code Metrics" resetKey={report.analysis_id}>
+              <div className="panel">
+                <div className="panel-head"><span className="ico">📊</span> Code Metrics (AST-derived)</div>
+                <Metrics metrics={report.metrics} />
+              </div>
+            </ErrorBoundary>
           </>
         )}
       </section>

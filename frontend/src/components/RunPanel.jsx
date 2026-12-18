@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { runCode, normalizeError } from '../api.js'
 
 const STATUS_META = {
@@ -13,14 +14,18 @@ const STATUS_META = {
   sandbox_error:    ['⛔ BLOCKED', 'err'],
 }
 
-/** Program Input + structured execution console (v13). */
-export default function RunPanel({ code, filename, onRuntimeError }) {
+/** Program Input + structured execution console (v13). `collapsible` is used
+ * when this panel is embedded directly under the Analyze editor so it does
+ * not permanently eat vertical space; `defaultOpen` controls its initial
+ * state in that mode. */
+export default function RunPanel({ code, filename, onRuntimeError, collapsible = false, defaultOpen = false }) {
   const [output, setOutput] = useState(null)
   const [loading, setLoading] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [stdin, setStdin] = useState('')
   const [showInput, setShowInput] = useState(false)
   const [error, setError] = useState(null)
+  const [open, setOpen] = useState(!collapsible || defaultOpen)
 
   const isPython = (filename || 'x.py').endsWith('.py')
   // cheap content check (no full regex scan on huge files)
@@ -58,27 +63,39 @@ export default function RunPanel({ code, filename, onRuntimeError }) {
   return (
     <div className="panel" id="sec-run" style={{ marginTop: 16 }}>
       <div className="panel-head">
+        {collapsible && (
+          <button className="icon-btn" aria-label={open ? 'Collapse Run Code' : 'Expand Run Code'}
+                  onClick={() => setOpen(!open)} style={{ marginRight: 2 }}>
+            {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+          </button>
+        )}
         <span className="ico">▶</span> Run Code
         <span className="spacer" style={{ color: 'var(--dim)', fontSize: 11 }}>
           {isPython ? 'restricted execution · 5 s · 256 MB · no network' : 'Python snippets only'}
         </span>
-        {(needsInput || showInput) && (
+        {open && (needsInput || showInput) && (
           <button className="act-btn" onClick={() => setShowInput(!showInput)}>
             {showInput ? '− Hide Input' : '⌨ Program Input'}
           </button>
         )}
         <button className="btn btn-primary" style={{ padding: '6px 14px', fontSize: 12 }}
-                onClick={run} disabled={loading || !isPython || !code.trim()}>
+                onClick={() => { setOpen(true); run() }} disabled={loading || !isPython || !code.trim()}>
           {loading ? `Running… ${elapsed}s` : '▶ Run Code'}
         </button>
       </div>
 
-      {isPython && needsInput && !showInput && (
+      {!open && (
+        <div className="run-collapsed-hint" style={{ color: 'var(--dim)', fontSize: 11, padding: '0 2px 10px' }}>
+          {output ? `Last run: ${STATUS_META[output.status]?.[0] || output.status}` : 'Collapsed — click ▶ Run Code or expand to configure Program Input.'}
+        </div>
+      )}
+
+      {open && isPython && needsInput && !showInput && (
         <div className="run-input-hint">
           This program reads input. Use <b>⌨ Program Input</b> to provide values before running.
         </div>
       )}
-      {showInput && (
+      {open && showInput && (
         <div className="run-input">
           <div className="detail-label" style={{ marginBottom: 5 }}>Program Input (one value per line, sent to stdin)</div>
           <textarea className="stdin-box" value={stdin} onChange={(e) => setStdin(e.target.value)}
@@ -90,28 +107,28 @@ export default function RunPanel({ code, filename, onRuntimeError }) {
           </div>
         </div>
       )}
-      {bigFile && (
+      {open && bigFile && (
         <div className="run-input-hint">
           Large file ({code.split('\n').length.toLocaleString()} lines) — analysis runs incrementally in chunks; every line is analyzed (chunked-complete).
         </div>
       )}
 
-      {loading && (
+      {open && loading && (
         <div className="run-console">
           <div className="run-meta" style={{ marginBottom: 6 }}>Executing under restricted execution… <b>{elapsed}s</b></div>
           <div className="q-track"><i style={{ width: `${Math.min(100, elapsed * 20)}%`, background: 'var(--cyan)' }} /></div>
         </div>
       )}
 
-      {error && !loading && (
+      {open && error && !loading && (
         <div className="run-console">
           <div className={`run-status err`}>✕ Execution failed</div>
           <div className="detail-text" style={{ marginTop: 6 }}>{error}</div>
         </div>
       )}
 
-      {output && !loading && (
-        <div className="run-console">
+      {open && output && !loading && (
+        <div className="run-console run-console-resizable">
           <div className={`run-status ${cls}`}>{label}</div>
 
           {output.status === 'input_required' && (
@@ -190,7 +207,7 @@ export default function RunPanel({ code, filename, onRuntimeError }) {
         </div>
       )}
 
-      {!output && !loading && !error && (
+      {open && !output && !loading && !error && (
         <div className="run-console fn-line">
           Run Python under restricted execution (process-level limits — timeout, memory cap, no network —
           not a hardened sandbox): stdin via <b>Program Input</b>, stdout/stderr/exit code/timing/memory captured,

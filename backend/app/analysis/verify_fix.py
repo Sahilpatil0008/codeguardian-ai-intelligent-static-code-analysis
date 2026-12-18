@@ -45,15 +45,27 @@ class VerificationResult:
                 "NEEDS_REVIEW": "REJECTED", "REJECTED": "REJECTED"}[self.status]
 
 
+def _pct(x) -> str:
+    return f"{x:.0%}" if isinstance(x, (int, float)) else "N/A"
+
+
 def _health(report: dict) -> dict:
-    quality = compute_quality(report["metrics"], report["summary"])
-    risk = overall_risk(quality, report["summary"])
+    summary = report["summary"]
+    if summary.get("security_score") is None:
+        # file does not parse - no AST, so no quality/risk to compute
+        return {
+            "security": None, "bug_probability": None, "quality": None,
+            "findings": summary["counts"]["total"], "risk_level": summary.get("risk_level", "CRITICAL"),
+            "overall": None,
+        }
+    quality = compute_quality(report["metrics"], summary)
+    risk = overall_risk(quality, summary)
     return {
-        "security": report["summary"]["security_score"],
-        "bug_probability": report["summary"]["bug_probability"],
+        "security": summary["security_score"],
+        "bug_probability": summary["bug_probability"],
         "quality": quality["score"],
-        "findings": report["summary"]["counts"]["total"],
-        "risk_level": report["summary"]["risk_level"],
+        "findings": summary["counts"]["total"],
+        "risk_level": summary["risk_level"],
         "overall": risk["overall_score"],
     }
 
@@ -121,14 +133,19 @@ def generate_and_verify(code: str, filename: str, finding: dict, language: str |
     elif new_minor:
         warnings.append("New minor finding(s): " + "; ".join(f"{f['title']} (line {f['line']})" for f in new_minor))
 
-    # 4. metric drift = WARNINGS ONLY (never rejection — spec §3)
-    if after["security"] < before["security"]:
-        warnings.append(f"Security score changed {before['security']} → {after['security']}.")
-    if after["bug_probability"] > before["bug_probability"] + 0.05:
-        warnings.append(f"Predicted defect probability rose {before['bug_probability']:.0%} → "
-                        f"{after['bug_probability']:.0%} (structural signal, not a security regression).")
-    if after["quality"] < before["quality"] - 5:
-        warnings.append(f"Quality score changed {before['quality']} → {after['quality']}.")
+    # 4. metric drift = WARNINGS ONLY (never rejection — spec §3). Skipped
+    #    when either side has no score (e.g. a patch broke parsing, which is
+    #    already a REJECTED blocker above - these are just not comparable).
+    if isinstance(after["security"], (int, float)) and isinstance(before["security"], (int, float)):
+        if after["security"] < before["security"]:
+            warnings.append(f"Security score changed {before['security']} → {after['security']}.")
+    if isinstance(after["bug_probability"], (int, float)) and isinstance(before["bug_probability"], (int, float)):
+        if after["bug_probability"] > before["bug_probability"] + 0.05:
+            warnings.append(f"Predicted defect probability rose {_pct(before['bug_probability'])} → "
+                            f"{_pct(after['bug_probability'])} (structural signal, not a security regression).")
+    if isinstance(after["quality"], (int, float)) and isinstance(before["quality"], (int, float)):
+        if after["quality"] < before["quality"] - 5:
+            warnings.append(f"Quality score changed {before['quality']} → {after['quality']}.")
 
     if blockers:
         status, reasons = "REJECTED", blockers
@@ -139,7 +156,7 @@ def generate_and_verify(code: str, filename: str, finding: dict, language: str |
         status = "VERIFIED"
         reasons = [f"Original finding resolved ({finding['rule_id']}).",
                    f"Security {before['security']} → {after['security']} · P(defect) "
-                   f"{before['bug_probability']:.0%} → {after['bug_probability']:.0%} · "
+                   f"{_pct(before['bug_probability'])} → {_pct(after['bug_probability'])} · "
                    f"findings {before['findings']} → {after['findings']}."]
 
     changed = sum((end - start + 1) for start, end, _ in patch.edits if end >= start)

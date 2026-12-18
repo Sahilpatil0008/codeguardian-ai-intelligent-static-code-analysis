@@ -27,7 +27,6 @@ const PAGES = [
   { path: '/history', name: 'history' },
   { path: '/rules', name: 'rules' },
   { path: '/models', name: 'models' },
-  { path: '/run', name: 'run' },
   { path: '/settings', name: 'settings' },
   { path: '/design-system', name: 'design_system' },
 ]

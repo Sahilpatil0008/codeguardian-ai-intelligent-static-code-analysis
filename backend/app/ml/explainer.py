@@ -282,6 +282,34 @@ CATALOG: dict[str, dict] = {
         "refs": ["CWE-121: Stack-based Buffer Overflow"],
         "fix_summary": "Pair every fixed buffer with size-bounded operations (snprintf, strncpy, fgets).",
     },
+    "CG-C105": {
+        "what": "`{snippet_clean}` converts `input()` straight into a number with no error handling.",
+        "why": "`input()` always returns a string. Any non-numeric line (empty input, letters, extra whitespace-only text) makes `int()`/`float()` raise `ValueError`, crashing the program instead of asking the user again.",
+        "fix_code": "try:\n    value = float(input(\"Enter a number: \"))\nexcept ValueError:\n    print(\"Please enter a valid number.\")\n    value = None",
+        "refs": ["CWE-20: Improper Input Validation"],
+        "fix_summary": "Wrap the conversion in try/except ValueError and re-prompt or fail gracefully instead of crashing.",
+    },
+    "CG-C106": {
+        "what": "`{snippet_clean}` calls a `math` domain function on a value that is not known to be in its valid domain.",
+        "why": "`math.sqrt()` raises `ValueError` for negative input and `math.log()` raises `ValueError` for zero or negative input - both are common when the argument comes from user input or an earlier calculation.",
+        "fix_code": "if x >= 0:\n    result = math.sqrt(x)\nelse:\n    raise ValueError(\"sqrt() needs a non-negative number\")",
+        "refs": ["CWE-20: Improper Input Validation"],
+        "fix_summary": "Check the argument's sign before calling math.sqrt()/math.log(), or catch ValueError around the call.",
+    },
+    "CG-Q304": {
+        "what": "This import is never referenced anywhere else in the file.",
+        "why": "Unused imports add noise, slow down readers trying to understand real dependencies, and can mask a typo (importing the wrong name and never noticing).",
+        "fix_code": "# Remove the unused import line entirely.",
+        "refs": [],
+        "fix_summary": "Delete the unused import.",
+    },
+    "CG-Q305": {
+        "what": "This variable is assigned a value that is never read afterward.",
+        "why": "A variable that is written but never read is either dead code left over from a refactor, or a sign the intended use (a later read, a return, a print) was accidentally dropped.",
+        "fix_code": "# Either remove the assignment, or use the value:\n_ = compute()   # prefix with _ if the value is intentionally discarded",
+        "refs": [],
+        "fix_summary": "Remove the dead assignment, or use the value if it was meant to be read.",
+    },
 }
 
 GENERIC = {

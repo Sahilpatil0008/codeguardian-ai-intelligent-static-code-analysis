@@ -116,15 +116,16 @@ def analyze_undefined_names(result: ParseResult) -> list[Finding]:
                         if alias is not None:
                             defs.add(node_text(alias, source))
             elif t == "import_from_statement":
+                module_name = n.child_by_field_name("module_name")
+                module_name_id = module_name.id if module_name is not None else None
                 for c in n.children:
-                    if c.type == "dotted_name":
-                        # module path: from X.Y import z  -> defines z (or alias)
-                        continue
                     if c.type == "aliased_import":
                         alias = c.child_by_field_name("alias")
                         if alias is not None:
                             defs.add(node_text(alias, source))
-                    elif c.type == "identifier":
+                    elif c.type in {"dotted_name", "identifier"} and c.id != module_name_id:
+                        # from X.Y import z  -> binds z; the module path itself
+                        # (X.Y, matched by id above) defines nothing
                         defs.add(node_text(c, source))
             elif t == "for_in_clause":   # comprehension scope
                 _collect_target_names(n.child_by_field_name("left"), defs, source)
@@ -183,13 +184,18 @@ def analyze_undefined_names(result: ParseResult) -> list[Finding]:
                     if alias is not None:
                         module_defs.add(node_text(alias, source))
         elif t == "import_from_statement":
+            module_name = n.child_by_field_name("module_name")
+            module_name_id = module_name.id if module_name is not None else None
             for c in n.children:
                 if c.type == "aliased_import":
                     alias = c.child_by_field_name("alias")
                     if alias is not None:
                         module_defs.add(node_text(alias, source))
-                elif c.type == "identifier":
-                    module_defs.add(node_text(c, source))
+                        module_def_lines.setdefault(node_text(alias, source), n.start_point[0] + 1)
+                elif c.type in {"dotted_name", "identifier"} and c.id != module_name_id:
+                    nm = node_text(c, source)
+                    module_defs.add(nm)
+                    module_def_lines.setdefault(nm, n.start_point[0] + 1)
         elif t == "with_item":
             alt = n.child_by_field_name("alternative")
             if alt is not None:

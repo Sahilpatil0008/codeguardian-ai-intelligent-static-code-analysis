@@ -2,11 +2,13 @@ import React from 'react'
 import { NavLink } from 'react-router-dom'
 import {
   LayoutDashboard, ShieldCheck, ListChecks, Flame, Gauge,
-  GitFork, History, BookOpen, BrainCircuit, Play, Settings, ChevronsLeft, ChevronsRight,
+  GitFork, History, BookOpen, BrainCircuit, Settings, ChevronsLeft, ChevronsRight,
 } from 'lucide-react'
 import { cn } from '../components/ui/cn.js'
 import { useAppState } from '../state/AppStateContext.jsx'
 
+// "Run Code" lives inline under the editor on Analyze now (not a separate
+// page) - Program Input and the running program belong next to the code.
 const ITEMS = [
   { to: '/', icon: LayoutDashboard, label: 'Overview', end: true },
   { to: '/analyze', icon: ShieldCheck, label: 'Analyze' },
@@ -17,7 +19,6 @@ const ITEMS = [
   { to: '/history', icon: History, label: 'History' },
   { to: '/rules', icon: BookOpen, label: 'Rules' },
   { to: '/models', icon: BrainCircuit, label: 'Models' },
-  { to: '/run', icon: Play, label: 'Run Code' },
   { to: '/settings', icon: Settings, label: 'Settings' },
 ]
 

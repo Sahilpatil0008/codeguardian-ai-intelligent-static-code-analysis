@@ -395,6 +395,19 @@ textarea.code {
 
 /* run console */
 .run-console { padding: 14px 16px; }
+.run-console-resizable {
+  resize: vertical; overflow: auto; min-height: 120px; max-height: 80vh;
+}
+
+/* error boundaries (page + panel scope) */
+.panel-error { border-color: rgba(244,63,94,.35); }
+.panel-error-title { font-weight: 600; color: var(--critical, #f43f5e); margin-bottom: 6px; }
+.panel-error-text { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+.panel-error-msg {
+  white-space: pre-wrap; font-size: 11.5px; color: #fda4af;
+  background: rgba(244,63,94,.08); border: 1px solid rgba(244,63,94,.3);
+  border-radius: 8px; padding: 10px; margin: 0 0 10px;
+}
 .run-out, .run-err {
   font-family: var(--mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap;
   border-radius: 8px; padding: 10px 13px; margin: 0 0 8px; overflow-x: auto;

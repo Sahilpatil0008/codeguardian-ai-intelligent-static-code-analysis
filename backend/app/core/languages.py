@@ -23,7 +23,7 @@ import tree_sitter_javascript as tsjs
 import tree_sitter_python as tspython
 from tree_sitter import Language, Parser
 
-from .ast_parser import ParseResult, walk, node_text
+from .ast_parser import ParseResult, walk, node_text, _generic_syntax_errors
 
 
 @dataclass
@@ -67,16 +67,10 @@ class LanguagePack:
     def parse(self, source: str) -> ParseResult:
         src = source.encode("utf-8") if isinstance(source, str) else source
         tree = self.parser.parse(src)
-        errors: list[int] = []
-
-        def _err(node):
-            if node.type == "ERROR" or node.is_missing:
-                errors.append(node.start_point[0] + 1)
-            for c in node.children:
-                _err(c)
-
-        _err(tree.root_node)
-        return ParseResult(tree=tree, source=src, had_errors=bool(errors), error_lines=sorted(set(errors)))
+        errors = _generic_syntax_errors(tree.root_node)
+        error_lines = sorted({e["line"] for e in errors})
+        return ParseResult(tree=tree, source=src, had_errors=bool(errors),
+                           error_lines=error_lines, errors=errors)
 
 
 PACKS: dict[str, LanguagePack] = {}

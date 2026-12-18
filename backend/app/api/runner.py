@@ -68,6 +68,20 @@ _BOOTSTRAP = (
     "_set(resource.RLIMIT_NPROC,64)\n"
     "if sys.platform=='linux': _set(resource.RLIMIT_AS,{mem})\n"
     "sys.argv=['main.py']\n"
+    # stdin is a pipe, not a TTY, so nothing the user "typed" is normally
+    # echoed - and input()'s own prompt never ends with a newline, so the
+    # next print() picks up right where the prompt left off (the reported
+    # bug: "Enter a number: The square root of 7.0 is ..." on one line).
+    # Wrap input() so the transcript reads like a real terminal: prompt,
+    # then the supplied line, then program output on its own line.
+    "_real_input=builtins.input\n"
+    "def _echoing_input(prompt=''):\n"
+    "    value=_real_input(prompt)\n"
+    "    if prompt: sys.stdout.write('\\n')\n"
+    "    sys.stdout.write(value + '\\n')\n"
+    "    sys.stdout.flush()\n"
+    "    return value\n"
+    "builtins.input=_echoing_input\n"
     "try:\n"
     "    runpy.run_path('main.py',run_name='__main__')\n"
     "except SystemExit as e:\n"

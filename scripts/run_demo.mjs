@@ -128,16 +128,16 @@ async function main() {
   await page.screenshot({ path: `${OUT}/07_assistant.png`, fullPage: true })
   await page.getByRole('button', { name: /Assistant/i }).first().click().catch(() => {})
 
-  // Step 8: Run Code
+  // Step 8: Run Code (inline panel under the editor on Analyze, Phase 1 -
+  // there is no separate /run page or page title anymore)
   await nav(page, '/analyze')
   await page.locator('.sample-btn').first().click()
   await page.waitForTimeout(200)
   await setEditorCode(page, 'print("hello from restricted execution")\n')
-  await nav(page, '/run')
   await page.waitForTimeout(300)
   const runTitleText = await page.locator('body').innerText()
-  const hasRestrictedLabel = /Restricted execution/.test(runTitleText) && /not a hardened sandbox/i.test(runTitleText)
-  record('8a. Run Code shows "Restricted execution" + sandbox disclosure', hasRestrictedLabel)
+  const hasRestrictedLabel = /restricted execution/i.test(runTitleText) && /not a hardened sandbox/i.test(runTitleText)
+  record('8a. Run Code shows "restricted execution" + sandbox disclosure', hasRestrictedLabel)
   await page.getByRole('button', { name: /Run Code/i }).click()
   await page.waitForSelector('.run-console', { timeout: 15000 })
   await page.waitForTimeout(400)
@@ -145,9 +145,7 @@ async function main() {
   record('8b. Run Code success', /EXECUTION SUCCESS/.test(runSuccessText))
   await page.screenshot({ path: `${OUT}/08a_run_success.png`, fullPage: true })
 
-  await nav(page, '/analyze')
   await setEditorCode(page, 'while True:\n    pass\n')
-  await nav(page, '/run')
   await page.waitForTimeout(300)
   await page.getByRole('button', { name: /Run Code/i }).click()
   await page.waitForTimeout(5500)

@@ -563,9 +563,14 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
                     c = report["summary"]["counts"]
                     for k in total_findings:
                         total_findings[k] += c.get(k, 0)
-                    probs.append(report["summary"]["bug_probability"])
-                    scores.append(report["summary"]["security_score"])
-                    quality_scores.append(report["quality"]["score"])
+                    # None = file does not parse; excluded from averages rather
+                    # than treated as a real 0 (that would be a fake number too)
+                    if report["summary"]["bug_probability"] is not None:
+                        probs.append(report["summary"]["bug_probability"])
+                    if report["summary"]["security_score"] is not None:
+                        scores.append(report["summary"]["security_score"])
+                    if report["quality"]["score"] is not None:
+                        quality_scores.append(report["quality"]["score"])
                     lang_counts[report["language"]] = lang_counts.get(report["language"], 0) + 1
                     viewable[rel] = content
                     files_analyzed.append({

@@ -3,6 +3,7 @@ import { ArrowUpDown } from 'lucide-react'
 import { Card, CardHeader } from '../ui/Card.jsx'
 import { Table, THead, TRow, TH, TD } from '../ui/Table.jsx'
 import { Badge } from '../ui/Badge.jsx'
+import { formatScore } from '../../lib/format.js'
 
 const RISK_TONE = { CRITICAL: 'danger', HIGH: 'danger', MEDIUM: 'warning', LOW: 'success', NONE: 'neutral' }
 const SORTERS = {
@@ -58,7 +59,7 @@ export function RiskyFilesTable({ files, onOpen }) {
               <TRow key={f.file} className="cursor-pointer" onClick={() => onOpen?.(f)}>
                 <TD className="font-mono text-accent">{f.file}</TD>
                 <TD className="text-right tabular-nums">{f.counts?.total ?? 0}</TD>
-                <TD className="text-right tabular-nums">{f.security_score}</TD>
+                <TD className="text-right tabular-nums">{formatScore(f.security_score)}</TD>
                 <TD><Badge tone={RISK_TONE[f.risk_level] || 'neutral'}>{f.risk_level}</Badge></TD>
               </TRow>
             ))}

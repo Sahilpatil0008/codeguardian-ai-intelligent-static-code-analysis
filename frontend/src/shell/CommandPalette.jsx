@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import {
   Search, LayoutDashboard, ShieldCheck, ListChecks, Flame, Gauge,
-  GitFork, History, BookOpen, BrainCircuit, Play, Settings, FileCode, AlertTriangle, Palette,
+  GitFork, History, BookOpen, BrainCircuit, Settings, FileCode, AlertTriangle, Palette,
 } from 'lucide-react'
 import { useAppState } from '../state/AppStateContext.jsx'
 
@@ -17,7 +17,6 @@ const PAGES = [
   { id: 'history', label: 'History', to: '/history', icon: History },
   { id: 'rules', label: 'Rules', to: '/rules', icon: BookOpen },
   { id: 'models', label: 'Models', to: '/models', icon: BrainCircuit },
-  { id: 'run', label: 'Run Code', to: '/run', icon: Play },
   { id: 'settings', label: 'Settings', to: '/settings', icon: Settings },
   { id: 'design-system', label: 'Design System', to: '/design-system', icon: Palette },
 ]
