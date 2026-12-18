@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { flattenRepoFindings, repoAsReportShape } from './repoAggregate.js'
+import { flattenRepoFindings, repoAsReportShape, repoFilesToCityBlocks } from './repoAggregate.js'
 import { computeSecurityRating, evaluateQualityGate } from './ratings.js'
 
 function repo() {
@@ -44,5 +44,18 @@ describe('repoAsReportShape', () => {
     const gate = evaluateQualityGate(shaped)
     expect(gate.passed).toBe(false) // security rating D fails the "C or better" condition
     expect(gate.conditions.find((c) => c.id === 'security-rating').passed).toBe(false)
+  })
+})
+
+describe('repoFilesToCityBlocks', () => {
+  it('maps every analyzed file to exactly one real block, never fabricating one', () => {
+    const blocks = repoFilesToCityBlocks(repo())
+    expect(blocks).toHaveLength(3)
+    expect(blocks.map((b) => b.name)).toEqual(['a.py', 'b.py', 'c.py'])
+    expect(blocks.map((b) => b.path)).toEqual(['a.py', 'b.py', 'c.py'])
+  })
+
+  it('returns an empty array when the repo has no analyzed files', () => {
+    expect(repoFilesToCityBlocks({ files: [] })).toEqual([])
   })
 })

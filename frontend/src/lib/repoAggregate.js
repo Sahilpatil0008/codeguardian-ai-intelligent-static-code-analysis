@@ -31,3 +31,18 @@ export function repoAsReportShape(repo) {
     quality: { score: repo.avg_quality_score },
   }
 }
+
+/** Reshapes analyzed repo files into CodeCity's hotspot-block shape
+ * (mode="file") - one real block per analyzed file, never a fabricated one. */
+export function repoFilesToCityBlocks(repo) {
+  return (repo.files || []).map((f) => ({
+    name: f.file.split('/').pop(),
+    key: f.file,
+    path: f.file,
+    security_findings: f.counts?.total || 0,
+    security_risk: f.risk_level,
+    security_score: f.security_score,
+    probability: f.bug_probability,
+    lines: 0,
+  }))
+}

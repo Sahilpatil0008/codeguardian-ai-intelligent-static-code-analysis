@@ -12,11 +12,12 @@ import { LanguageBreakdown } from '../components/repository/LanguageBreakdown.js
 import { RiskyFilesTable } from '../components/repository/RiskyFilesTable.jsx'
 import { QualityGateBanner } from '../components/overview/QualityGateBanner.jsx'
 import { RatingCard } from '../components/overview/RatingCard.jsx'
+import { CodeCity } from '../components/overview/CodeCity.jsx'
 import {
   computeSecurityRating, computeReliabilityRating, computeMaintainabilityRating, isReliabilityFinding,
   evaluateQualityGate, makeGateConditions, RATING_EXPLANATIONS,
 } from '../lib/ratings.js'
-import { repoAsReportShape } from '../lib/repoAggregate.js'
+import { repoAsReportShape, repoFilesToCityBlocks } from '../lib/repoAggregate.js'
 import { useSettings } from '../state/useSettings.js'
 
 /** A previously-scanned, SQLite-stored repository. Real data from GET /api/repository/:id. */
@@ -26,6 +27,7 @@ export default function RepositoryDetail() {
   const { settings } = useSettings()
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
+  const [jumpToPath, setJumpToPath] = useState(null)
 
   useEffect(() => {
     setData(null); setError(null)
@@ -49,7 +51,12 @@ export default function RepositoryDetail() {
         </div>
       )}
       {repo && (() => {
-        const shaped = repoAsReportShape(repo)
+        // Phase 3 fix: repo.stored_id was never set from the saved-scan
+        // payload (only live scans carry it), so RepoExplorer's content
+        // fetch (`if (shouldFetch && repo.stored_id)`) silently no-opped
+        // for every saved scan - clicking a file never showed its source.
+        const repoWithId = { ...repo, stored_id: data.id }
+        const shaped = repoAsReportShape(repoWithId)
         const securityRating = computeSecurityRating(shaped.findings)
         const reliabilityRating = computeReliabilityRating(shaped.findings)
         const maintainabilityRating = computeMaintainabilityRating(repo.avg_quality_score)
@@ -67,7 +74,8 @@ export default function RepositoryDetail() {
             </div>
             <LanguageBreakdown languages={repo.languages} />
             <RiskyFilesTable files={repo.files} />
-            <RepoExplorer repo={repo} />
+            <CodeCity mode="file" hotspots={repoFilesToCityBlocks(repo)} onSelect={(b) => setJumpToPath(b.path)} />
+            <RepoExplorer repo={repoWithId} jumpToPath={jumpToPath} />
           </>
         )
       })()}

@@ -13,6 +13,8 @@ import { CompareDialog } from '../components/repository/CompareDialog.jsx'
 import { RecentRepoScans } from '../components/repository/RecentRepoScans.jsx'
 import { QualityGateBanner } from '../components/overview/QualityGateBanner.jsx'
 import { RatingCard } from '../components/overview/RatingCard.jsx'
+import { CodeCity } from '../components/overview/CodeCity.jsx'
+import { repoFilesToCityBlocks } from '../lib/repoAggregate.js'
 import {
   computeSecurityRating, computeReliabilityRating, computeMaintainabilityRating, isReliabilityFinding,
   evaluateQualityGate, makeGateConditions, RATING_EXPLANATIONS,
@@ -26,6 +28,7 @@ export default function Repository() {
   const { settings } = useSettings()
   const navigate = useNavigate()
   const [compareOpen, setCompareOpen] = useState(false)
+  const [jumpToPath, setJumpToPath] = useState(null)
 
   if (!repoReport || repoLoading || scanError) {
     return (
@@ -125,9 +128,12 @@ export default function Repository() {
 
       <RiskyFilesTable files={repoReport.files} />
 
+      <CodeCity mode="file" hotspots={repoFilesToCityBlocks(repoReport)}
+                onSelect={(b) => setJumpToPath(b.path)} />
+
       <SecurityExtras secrets={repoReport.secrets} dependencies={repoReport.dependencies} />
 
-      <RepoExplorer repo={repoReport} />
+      <RepoExplorer repo={repoReport} jumpToPath={jumpToPath} />
 
       <CompareDialog open={compareOpen} onClose={() => setCompareOpen(false)} repo={repoReport} />
     </div>

@@ -768,6 +768,19 @@ textarea.code { caret-color: var(--cyan); }
 .findings-pager { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--border); }
 .rex-note.ok { color: var(--ok); }
 
+/* Phase 3: explicit per-file status (ANALYZED/AVAILABLE/UNSUPPORTED/BINARY/TOO_LARGE/IGNORED/ERROR) */
+.rt-status-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.status-badge { font-size: 9px; font-weight: 800; letter-spacing: .5px; padding: 2px 7px;
+  border: 1px solid; border-radius: 6px; font-family: var(--mono); white-space: nowrap; }
+.rex-clean-inline { font-size: 10px; color: var(--ok); white-space: nowrap; }
+.rex-findings-note { font-size: 10px; color: var(--dim); padding: 4px 0 8px; }
+.rex-finding-block { border-bottom: 1px solid var(--border); }
+.rex-finding-block:last-child { border-bottom: 0; }
+.rex-finding-block .rex-finding { cursor: pointer; border-bottom: 0; }
+.rex-finding-block:hover .rex-finding { background: rgba(255,255,255,.03); }
+.rex-finding-block.open .rex-finding { background: rgba(37,181,200,.08); }
+.rex-finding-detail { padding: 8px 0 14px; display: flex; flex-direction: column; gap: 8px; }
+
 /* gutter icons for flagged lines (glyph margin, separate from the coloured line-decoration bar) */
 .mc-glyph-dot::before {
   content: ''; display: block; width: 7px; height: 7px; border-radius: 50%;

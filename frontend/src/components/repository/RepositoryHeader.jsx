@@ -70,7 +70,9 @@ export function RepositoryHeader({ repo, onResume, resuming }) {
 
         {repo.partial && (
           <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-medium/30 bg-medium/10 px-3 py-2 text-sm text-text">
-            <span>⚠ Partial scan — {repo.partial_reason}. {repo.queued_files} file(s) still queued.</span>
+            <span>
+              ⚠ PARTIAL ANALYSIS{typeof repo.coverage_pct === 'number' ? ` — ${repo.coverage_pct}% coverage` : ''} — {repo.partial_reason}. {repo.queued_files} file(s) still queued.
+            </span>
             {repo.resumable && onResume && (
               // runRepoScan only treats a STRING as a resume token (anything
               // else, including a click event, is ignored) - pass

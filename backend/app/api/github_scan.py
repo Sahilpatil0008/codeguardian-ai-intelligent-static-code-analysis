@@ -319,8 +319,48 @@ def classify_file(path: str, size: int, max_file_bytes: int = MAX_FILE_BYTES) ->
     return "unsupported format"
 
 
-def _viewable_text(path: str) -> bool:
-    return classify_file(path, 0) in ("source", "configuration", "documentation", "data")
+def _viewable_text(label: str) -> bool:
+    """Any non-binary, non-ignored file is viewable regardless of whether an
+    analyzer exists for it (spec: content availability is NOT the same as
+    analysis status - an unsupported-format file still shows its source)."""
+    return label != "asset" and not label.startswith("ignored")
+
+
+# Explicit per-file status enum surfaced to the UI (spec Part 13): analysis
+# state and content state are tracked separately so "not analyzed" never
+# reads as "content unavailable".
+STATUS_ANALYZED = "ANALYZED"
+STATUS_AVAILABLE = "AVAILABLE"
+STATUS_UNSUPPORTED = "UNSUPPORTED"
+STATUS_BINARY = "BINARY"
+STATUS_TOO_LARGE = "TOO_LARGE"
+STATUS_IGNORED = "IGNORED"
+STATUS_ERROR = "ERROR"
+
+
+def _status_for(label: str, analyzed: bool, errored: bool) -> str:
+    if errored:
+        return STATUS_ERROR
+    if analyzed:
+        return STATUS_ANALYZED
+    if label in ("source", "configuration", "documentation", "data"):
+        return STATUS_AVAILABLE
+    if label == "asset":
+        return STATUS_BINARY
+    if label.startswith("large"):
+        return STATUS_TOO_LARGE
+    if label.startswith("ignored"):
+        return STATUS_IGNORED
+    return STATUS_UNSUPPORTED
+
+
+def build_file_status(tree_paths: dict[str, str], analyzed: set[str], errored: set[str],
+                      viewable: dict[str, str]) -> dict:
+    out = {}
+    for rel, label in tree_paths.items():
+        status = _status_for(label, rel in analyzed, rel in errored)
+        out[rel] = {"status": status, "reason": label, "content_available": rel in viewable}
+    return out
 
 
 def _supported_member(path: str, include_tests: bool = True) -> bool:
@@ -523,6 +563,7 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
         done_count = 0
         stopped_early = False
         stop_reason = None
+        error_paths: set[str] = set()
 
         def _work(rel: str, content: str):
             file_hash = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
@@ -541,14 +582,20 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
                     stopped_early, stop_reason = True, "Scan time budget reached"
                     break
                 chunk = extracted[chunk_start:chunk_start + ANALYZE_WORKERS]
-                futures = [pool.submit(_work, rel, content) for rel, content in chunk]
-                for fut in futures:
+                futures = [(rel, content, pool.submit(_work, rel, content)) for rel, content in chunk]
+                for rel, content, fut in futures:
                     done_count += 1
                     elapsed = round(time.monotonic() - t0, 1)
                     try:
                         rel, content, file_hash, report, was_cached = fut.result()
                     except Exception:
-                        yield {"progress": done_count, "total": total_batch, "current": None,
+                        # the file still failed to ANALYZE, but its content was
+                        # already extracted - "not analyzed" must never mean
+                        # "content unavailable" (spec Part 13); ERROR-status
+                        # files remain viewable/openable in the explorer.
+                        error_paths.add(rel)
+                        viewable[rel] = content
+                        yield {"progress": done_count, "total": total_batch, "current": rel,
                                "error": True, "elapsed": elapsed}
                         continue   # one bad file never fails the whole scan
                     if was_cached:
@@ -602,11 +649,13 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
                 partial_reason = (f"File limit ({cap}) reached — {remaining_after_batch} "
                                   "more file(s) queued; use Resume to continue")
 
-        # store config/doc/data contents for the viewer (whole filtered tree,
-        # not just the analyzed batch, so the file explorer can show them)
+        # store config/doc/data/unsupported-text contents for the viewer
+        # (whole filtered tree, not just the analyzed batch, so the file
+        # explorer can show them - content availability is independent of
+        # analysis status)
         for m in members:
             rel = _rel(m)
-            if rel in viewable or not _viewable_text(rel) or m.size > max_file_bytes:
+            if rel in viewable or not _viewable_text(tree_paths.get(rel, "")) or m.size > max_file_bytes:
                 continue
             try:
                 raw = tar.extractfile(m).read()
@@ -653,10 +702,13 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
         "files": sorted(files_analyzed, key=lambda f: (-f["counts"]["total"], f["file"])),
         "tree": build_tree(list(tree_paths.keys())),
         "file_classification": tree_paths,
+        "file_status": build_file_status(tree_paths, {f["file"] for f in files_analyzed}, error_paths, viewable),
+        "coverage_pct": round(n / len(supported) * 100, 1) if supported else 100.0,
         "counts_detail": {
             "discovered": len(members),
             "analyzable": len(supported),
             "analyzed": n,
+            "errored": len(error_paths),
             "configuration": stats.get("configuration", 0),
             "documentation": stats.get("documentation", 0),
             "data": stats.get("data", 0),

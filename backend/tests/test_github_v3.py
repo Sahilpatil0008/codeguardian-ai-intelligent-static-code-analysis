@@ -715,3 +715,105 @@ def test_fix_history_tracked():
                                            "rule_id": f["rule_id"], "line": f["line"]})
     hist = client.get("/api/history").json()["history"]
     assert any(h["kind"] == "fix" for h in hist)
+
+
+# ------------------------------------------------------------- Phase 3: explicit per-file status
+
+def test_file_status_covers_every_discovered_file_with_the_seven_statuses(monkeypatch):
+    """Every file the spec requires an explicit status for: ANALYZED, AVAILABLE
+    (viewable but not analyzed), UNSUPPORTED, BINARY, TOO_LARGE, IGNORED. A
+    separate test below covers ERROR. 'Not analyzed' must never collapse into
+    one meaning - each case has a distinct, correct status."""
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    files = {
+        "a-b-main/app.py": "x = 1\n",                                   # ANALYZED
+        "a-b-main/README.md": "docs",                                   # AVAILABLE (doc)
+        "a-b-main/config.yaml": "k: v",                                  # AVAILABLE (data)
+        "a-b-main/data.weird": "some unrecognised text format\n",        # UNSUPPORTED
+        "a-b-main/img.png": "\x89PNG\r\n\x1a\n" + "A" * 50,              # BINARY
+        "a-b-main/huge.py": "x = 1\n" * 200_000,                        # TOO_LARGE
+        "a-b-main/node_modules/dep.js": "var x\n",                       # IGNORED
+    }
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar(files))
+    scan = gs.scan_repository("https://github.com/a/b", max_files=1000)
+
+    fs = scan["file_status"]
+    assert fs["app.py"]["status"] == "ANALYZED"
+    assert fs["app.py"]["content_available"] is True
+    assert fs["README.md"]["status"] == "AVAILABLE"
+    assert fs["README.md"]["content_available"] is True
+    assert fs["config.yaml"]["status"] == "AVAILABLE"
+    assert fs["data.weird"]["status"] == "UNSUPPORTED"
+    assert fs["data.weird"]["content_available"] is True, "unsupported-format files must still be viewable"
+    assert fs["img.png"]["status"] == "BINARY"
+    assert fs["img.png"]["content_available"] is False
+    assert fs["huge.py"]["status"] == "TOO_LARGE"
+    assert fs["huge.py"]["content_available"] is False
+    assert fs["node_modules/dep.js"]["status"] == "IGNORED"
+    assert fs["node_modules/dep.js"]["content_available"] is False
+
+
+def test_error_status_still_has_content_available(monkeypatch):
+    """Regression for the exact bug the spec calls out: 'not analyzed does NOT
+    mean content unavailable'. A file that crashes the analyzer must still be
+    openable in the explorer - status ERROR, content_available True."""
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    files = {"a-b-main/good.py": "x = 1\n", "a-b-main/corrupt.py": "y = 2\n"}
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar(files))
+
+    real_analyze = gs.analyze_code
+    def flaky_analyze(content, filename, predictor):
+        if filename == "corrupt.py":
+            raise ValueError("simulated parser crash")
+        return real_analyze(content, filename, predictor)
+    monkeypatch.setattr(gs, "analyze_code", flaky_analyze)
+
+    scan = gs.scan_repository("https://github.com/a/b")
+    assert scan["file_status"]["corrupt.py"]["status"] == "ERROR"
+    assert scan["file_status"]["corrupt.py"]["content_available"] is True
+    assert scan["file_status"]["good.py"]["status"] == "ANALYZED"
+    # and the content really is retrievable end-to-end, not just the flag
+    repo_id = scan["stored_id"]
+    r = client.get(f"/api/repository/{repo_id}/file", params={"path": "corrupt.py"})
+    assert r.status_code == 200
+    assert r.json()["content"] == "y = 2\n"
+
+
+def test_coverage_pct_reflects_partial_scans(monkeypatch):
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    files = {f"a-b-main/f{i}.py": f"x = {i}\n" for i in range(10)}
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar(files))
+    scan = gs.scan_repository("https://github.com/a/b", max_files=4)
+    assert scan["coverage_pct"] == 40.0
+    full = gs.scan_repository("https://github.com/a/b", max_files=1000)
+    assert full["coverage_pct"] == 100.0
+
+
+def test_repo_file_endpoint_identical_across_three_real_or_mocked_scans(monkeypatch):
+    """Three independent scans of the same repository snapshot must agree on
+    finding counts - the aggregation pipeline must be deterministic."""
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    files = {
+        "a-b-main/app.py": "import pickle\npickle.loads(x)\n",
+        "a-b-main/util.py": "def f(a, b):\n    return a / b\n",
+    }
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar(files))
+    totals = []
+    for _ in range(3):
+        scan = gs.scan_repository("https://github.com/a/b")
+        totals.append(scan["findings"]["total"])
+    assert len(set(totals)) == 1, f"finding counts were not identical across repeated scans: {totals}"
+
+
+def test_bad_url_scan_returns_structured_error():
+    r = client.post("/api/analyze/github", json={"url": "https://not-github.example/a/b"})
+    assert r.status_code == 400
+    assert r.json()["error_type"] == "BLOCKED_HOST"

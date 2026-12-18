@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { fetchRepoFile } from '../api.js'
+import { fetchRepoFile, analyzeCode, normalizeError } from '../api.js'
 import Editor from './Editor.jsx'
+import FixPanel from './FixPanel.jsx'
 import { Drawer } from './ui/Drawer.jsx'
-import { Tooltip } from './ui/Tooltip.jsx'
 import { IssueDetailPane } from './issues/IssueDetailPane.jsx'
 
 /* ------------------------------------------------------------------ */
@@ -102,6 +102,38 @@ const TYPE_COLOR = {
 }
 
 /* ------------------------------------------------------------------ */
+/* Explicit per-file status (spec Part 13): analysis state and content  */
+/* state are tracked separately - "not analyzed" must never read as     */
+/* "content unavailable". Mirrors github_scan.py's _status_for() for    */
+/* scans stored before this field existed (file_status missing).       */
+
+const STATUS_META = {
+  ANALYZED:    ['var(--app-accent)', 'Analyzed'],
+  AVAILABLE:   ['var(--app-muted)', 'Available — not yet analyzed'],
+  UNSUPPORTED: ['var(--app-muted)', 'Unsupported format'],
+  BINARY:      ['var(--app-dim)', 'Binary — no preview'],
+  TOO_LARGE:   ['var(--app-high)', 'Too large to analyze'],
+  IGNORED:     ['var(--app-dim)', 'Ignored'],
+  ERROR:       ['var(--app-critical)', 'Analysis failed'],
+}
+
+function fallbackStatus(label = '') {
+  if (label === 'source') return 'AVAILABLE'
+  if (label === 'configuration' || label === 'documentation' || label === 'data') return 'AVAILABLE'
+  if (label === 'asset') return 'BINARY'
+  if (label.startsWith('large')) return 'TOO_LARGE'
+  if (label.startsWith('ignored')) return 'IGNORED'
+  return 'UNSUPPORTED'
+}
+
+/** True only for files an analyzer actually targets (Python/JS/C sources) -
+ * gates the "Analyze this file" action so it's never offered for a doc,
+ * config or truly unsupported file. */
+function isAnalyzableSource(path = '') {
+  return /\.(py|js|jsx|mjs|cjs|c|h)$/i.test(path)
+}
+
+/* ------------------------------------------------------------------ */
 
 function collectDefaultExpanded(tree) {
   const expanded = new Set()
@@ -121,31 +153,122 @@ function collectDefaultExpanded(tree) {
   return expanded
 }
 
-/** Repository explorer: searchable collapsible tree + rich file viewer. */
-export function RepoExplorer({ repo }) {
+/** Repository explorer: searchable collapsible tree + rich file viewer.
+ * `jumpToPath` (optional): when it changes to a non-null path, that file is
+ * opened programmatically - lets the repo-level Code City (click a file
+ * block) drive this component without lifting its whole selection state. */
+export function RepoExplorer({ repo, jumpToPath }) {
   const [selected, setSelected] = useState(null)
   const [content, setContent] = useState(null)
   const [copied, setCopied] = useState(false)
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(() => collectDefaultExpanded(repo.tree || { children: [] }))
   const [detail, setDetail] = useState(null)
+  const [openFindingId, setOpenFindingId] = useState(null)
+  const [jumpLine, setJumpLine] = useState(null)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [analyzeError, setAnalyzeError] = useState(null)
+  // Files analyzed/fixed on-demand this session (never persisted to the
+  // stored scan) - path -> { status, counts, security_score, ... } so BOTH
+  // the tree badge/dot and the open viewer reflect real, freshly-run
+  // analysis without needing a full repository rescan.
+  const [liveMeta, setLiveMeta] = useState({})
+  const liveStatus = useMemo(
+    () => Object.fromEntries(Object.entries(liveMeta).map(([p, m]) => [p, m.status])), [liveMeta])
 
   const classify = repo.file_classification || {}
+  const fileStatus = repo.file_status || {}
+  const analyzedPaths = useMemo(() => new Set((repo.files || []).map((f) => f.file)), [repo])
 
-  const VIEWABLE = ['source', 'configuration', 'documentation', 'data']
+  // Scans stored before `file_status` existed fall back to: ANALYZED if the
+  // file is in the real analyzed-files list, else derive from the label -
+  // never mistakes a genuinely-analyzed old scan for merely AVAILABLE.
+  const statusOf = (path) =>
+    liveStatus[path] || fileStatus[path]?.status || (analyzedPaths.has(path) ? 'ANALYZED' : fallbackStatus(classify[path] || ''))
+  const contentAvailableFor = (path) =>
+    fileStatus[path] ? fileStatus[path].content_available : statusOf(path) !== 'BINARY' && statusOf(path) !== 'TOO_LARGE' && statusOf(path) !== 'IGNORED'
 
   const open = async (meta, nodePath) => {
     setSelected(meta)
-    setContent(null); setCopied(false)
+    setContent(null); setCopied(false); setOpenFindingId(null); setAnalyzeError(null)
     const path = meta?.file || nodePath
     if (!path) return
-    const cls = classify[path]
-    // analyzed files AND viewable-but-not-analyzed files: fetch stored content
-    const shouldFetch = meta || VIEWABLE.includes(cls)
+    const shouldFetch = contentAvailableFor(path)
     if (shouldFetch && repo.stored_id) {
       try { setContent(await fetchRepoFile(repo.stored_id, path)) }
       catch { setContent(null) }
     }
+  }
+
+  const metaForPath = (path) => {
+    const found = (repo.files || []).find((f) => f.file === path)
+    const base = found || (() => {
+      const cls = classify[path]
+      return { file: path, findings: [], counts: { total: 0 }, risk_level: 'NONE',
+               security_score: '—', quality: '—', bug_probability: 0, language: cls || '—', classification: cls }
+    })()
+    return liveMeta[path] ? { ...base, ...liveMeta[path] } : base
+  }
+
+  useEffect(() => {
+    if (!jumpToPath) return
+    open(metaForPath(jumpToPath), jumpToPath)
+    document.getElementById('repo-explorer-anchor')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpToPath])
+
+  /** Real on-demand analysis for a file the scan skipped (cap, test-exclusion,
+   * resume boundary) or that errored - uses the same /api/analyze pipeline as
+   * the Analyze page, just never persisted back into the stored scan row. */
+  const analyzeThisFile = async () => {
+    if (!content || !selected) return
+    setAnalyzing(true); setAnalyzeError(null)
+    try {
+      const report = await analyzeCode(content, selected.file)
+      const patch = {
+        status: 'ANALYZED',
+        language: report.language,
+        risk_level: report.summary.risk_level,
+        security_score: report.summary.security_score,
+        bug_probability: report.summary.bug_probability,
+        grade: report.summary.grade,
+        quality: report.quality.score,
+        counts: report.summary.counts,
+        findings: report.findings,
+        hotspots: report.hotspots,
+        classification: 'source',
+      }
+      setSelected((prev) => ({ ...prev, ...patch }))
+      setLiveMeta((m) => ({ ...m, [selected.file]: patch }))
+    } catch (e) {
+      setAnalyzeError(normalizeError(e, 'Could not analyze this file.'))
+    } finally {
+      setAnalyzing(false)
+    }
+  }
+
+  /** Apply a verified repo-file patch: updates the viewed source and
+   * re-analyzes it for real (never trusts the pre-patch findings list) -
+   * applies to this viewer session only, never written back to GitHub. */
+  const applyRepoFix = async (fixedCode) => {
+    setContent(fixedCode)
+    setOpenFindingId(null)
+    try {
+      const report = await analyzeCode(fixedCode, selected.file)
+      const patch = {
+        status: 'ANALYZED',
+        risk_level: report.summary.risk_level,
+        security_score: report.summary.security_score,
+        bug_probability: report.summary.bug_probability,
+        grade: report.summary.grade,
+        quality: report.quality.score,
+        counts: report.summary.counts,
+        findings: report.findings,
+        hotspots: report.hotspots,
+      }
+      setSelected((prev) => ({ ...prev, ...patch }))
+      setLiveMeta((m) => ({ ...m, [selected.file]: patch }))
+    } catch { /* patched content is still shown even if the re-analyze call fails */ }
   }
 
   const toggle = (path) =>
@@ -169,17 +292,18 @@ export function RepoExplorer({ repo }) {
   const renderNode = (node, path, depth) => {
     if (node.file) {
       if (!matches(node.path)) return null
-      const meta = repo.files.find((f) => f.file === node.path)
+      const meta = metaForPath(node.path)
       const cls = classify[node.path]
-      const bad = meta && meta.counts.total > 0
+      const bad = (meta.counts?.total || 0) > 0
       const type = TYPE_OF(cls)
+      const status = statusOf(node.path)
+      const [dotColor] = STATUS_META[status] || STATUS_META.UNSUPPORTED
       return (
         <div key={node.path}
              className={`rt-file ${bad ? 'bad' : ''} ${cls !== 'source' ? 'dim' : ''} ${selected?.file === node.path ? 'sel' : ''}`}
              style={{ paddingLeft: 10 + depth * 15 }}
-             onClick={() => open(meta || { file: node.path, findings: [], counts: { total: 0 },
-                                           risk_level: 'NONE', security_score: '—', quality: '—',
-                                           bug_probability: 0, language: cls || '—', classification: cls }, node.path)}>
+             onClick={() => open(meta, node.path)}>
+          <span className="rt-status-dot" title={STATUS_META[status]?.[1] || status} style={{ background: dotColor }} />
           <span className="rt-type" style={{ color: TYPE_COLOR[type] }}>{type}</span>
           <span className="rt-name">{node.name}</span>
           {bad && <span className="rt-badge">{meta.counts.total}</span>}
@@ -211,7 +335,7 @@ export function RepoExplorer({ repo }) {
     [repo])
 
   return (
-    <div className="repo-explorer panel">
+    <div className="repo-explorer panel" id="repo-explorer-anchor">
       <div className="rex-head">
         <span className="rex-title">🗂 Repository Explorer</span>
         <span className="rex-sub">{repo.files_discovered} files · every file visible</span>
@@ -250,45 +374,66 @@ export function RepoExplorer({ repo }) {
           {selected && (() => {
             const cls = selected.classification ?? classify[selected.file]
             const type = TYPE_OF(cls)
-            const isSource = cls === 'source'
             const isAsset = type === 'ASSET'
             const isLarge = type === 'LARGE'
             const isUnsupported = type === 'OTHER' || type === 'IGNORED'
+            const status = statusOf(selected.file)
+            const [statusColor, statusLabel] = STATUS_META[status] || STATUS_META.UNSUPPORTED
+            const canAnalyzeNow = content && (status === 'AVAILABLE' || status === 'ERROR') && isAnalyzableSource(selected.file)
             return (
             <>
               <div className="rex-vhead">
+                <span className="status-badge" style={{ color: statusColor, borderColor: statusColor }}>{status}</span>
                 <span className="rt-type" style={{ color: TYPE_COLOR[type], fontSize: 10 }}>{type}</span>
                 <span className="mono rex-vfile">{selected.file}</span>
-                {isSource && selected.language && selected.language !== '—' && (
+                {status === 'ANALYZED' && selected.language && selected.language !== '—' && (
                   <span className="lang-badge" data-lang={selected.language}>{selected.language}</span>)}
-                {selected.counts?.total > 0 ? (
+                {status === 'ANALYZED' && selected.counts?.total > 0 ? (
                   <span className={`risk-pill risk-${selected.risk_level}`} style={{ fontSize: 9.5, padding: '2px 9px' }}>
                     {selected.risk_level}
                   </span>
-                ) : <span className="rt-why">{cls || 'not analyzed'}</span>}
+                ) : status === 'ANALYZED' ? (
+                  <span className="rex-clean-inline">✓ clean</span>
+                ) : null}
                 <span className="rex-vmeta">
-                  sec {selected.security_score ?? 'N/A'} · quality {selected.quality ?? 'N/A'} · P {selected.bug_probability == null ? 'N/A' : `${Math.round(selected.bug_probability * 100)}%`}
+                  {status === 'ANALYZED'
+                    ? <>sec {selected.security_score ?? 'N/A'} · quality {selected.quality ?? 'N/A'} · P {selected.bug_probability == null ? 'N/A' : `${Math.round(selected.bug_probability * 100)}%`}</>
+                    : statusLabel}
                 </span>
                 <span className="rex-vactions">
+                  {canAnalyzeNow && (
+                    <button className="act-btn primary" onClick={analyzeThisFile} disabled={analyzing}>
+                      {analyzing ? '⏳ Analyzing…' : status === 'ERROR' ? '↻ Retry analysis' : '▶ Analyze this file'}
+                    </button>
+                  )}
                   <button className="act-btn" onClick={copy} disabled={!content}>{copied ? '✓ Copied' : '⧉ Copy'}</button>
                   <button className="act-btn" onClick={download} disabled={!content}>⬇ Download</button>
-                  <Tooltip content="Repository-wide Generate Fix / Apply / Reject needs the verified-patch pipeline wired to repo files - planned for the repository engine phase, not yet built.">
-                    <button className="act-btn" disabled>⚡ Generate Fix</button>
-                  </Tooltip>
                 </span>
               </div>
+
+              {analyzeError && <div className="err-banner" style={{ margin: '0 0 8px' }}>{analyzeError}</div>}
 
               {content === null && !isAsset && !isLarge && !isUnsupported && (
                 <div className="rex-code">
                   {Array.from({ length: 6 }).map((_, i) => <div key={i} className="skel" style={{ height: 14, marginBottom: 8 }} />)}
                 </div>
               )}
-              {content === null && (isAsset || isLarge || isUnsupported) && selected.security_score === '—' && (
+              {content === null && (isAsset || isLarge || isUnsupported) && (
                 <div className="rex-note">No stored content for this file type.</div>
               )}
-              {content && cls && cls !== 'source' && (
+              {content && status === 'AVAILABLE' && cls !== 'source' && (
                 <div className="rex-note ok">
                   SOURCE AVAILABLE · not analyzed ({cls}) — analysis runs only on supported source languages.
+                </div>
+              )}
+              {content && status === 'AVAILABLE' && cls === 'source' && (
+                <div className="rex-note ok">
+                  SOURCE AVAILABLE · not yet analyzed (skipped by the file cap, resume boundary or test-exclusion filter) — use "Analyze this file" above to run it now.
+                </div>
+              )}
+              {content && status === 'ERROR' && (
+                <div className="rex-note" style={{ borderColor: 'var(--app-critical)' }}>
+                  <b>Analysis failed for this file</b> — the source is still fully available below. Retry above.
                 </div>
               )}
               {content && (
@@ -299,19 +444,37 @@ export function RepoExplorer({ repo }) {
                   language={selected.language}
                   readOnly
                   height={420}
+                  activeFindingId={openFindingId}
+                  jumpToLine={jumpLine}
                   onExplain={(f) => setDetail({ issue: f, tab: 'why' })}
                 />
               )}
 
               {(selected.findings || []).length > 0 && (
                 <div className="rex-findings">
-                  {(selected.findings || []).slice(0, 10).map((f) => (
-                    <div key={f.rule_id + f.line} className="rex-finding">
-                      <span className={`sev-tag sev-${f.severity}`}>{f.severity}</span>
-                      <span className="rex-ftitle">{f.title}</span>
-                      <span className="rex-fmeta">L{f.line} · {f.cwe || f.rule_id}</span>
-                    </div>
-                  ))}
+                  <div className="rex-findings-note">Fixes generated here apply to this viewer session only — never written back to GitHub.</div>
+                  {(selected.findings || []).slice(0, 20).map((f) => {
+                    const fid = f.rule_id + f.line
+                    const isOpen = openFindingId === fid
+                    return (
+                      <div key={fid} className={`rex-finding-block ${isOpen ? 'open' : ''}`}>
+                        <div className="rex-finding" onClick={() => {
+                          setOpenFindingId(isOpen ? null : fid)
+                          setJumpLine({ line: f.line, ts: Date.now() })
+                        }}>
+                          <span className={`sev-tag sev-${f.severity}`}>{f.severity}</span>
+                          <span className="rex-ftitle">{f.title}</span>
+                          <span className="rex-fmeta">L{f.line} · {f.cwe || f.rule_id}</span>
+                        </div>
+                        {isOpen && content && (
+                          <div className="rex-finding-detail">
+                            <button className="act-btn" onClick={(e) => { e.stopPropagation(); setDetail({ issue: f, tab: 'why' }) }}>ⓘ Explain</button>
+                            <FixPanel finding={f} code={content} filename={selected.file} onApply={applyRepoFix} onAttempt={() => {}} />
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
               {isAsset && (
@@ -326,7 +489,7 @@ export function RepoExplorer({ repo }) {
               {isUnsupported && (
                 <div className="rex-note"><b>{type === 'IGNORED' ? 'Ignored (dependency/build) directory.' : 'Unsupported file format.'}</b><br />Visible for completeness; no analyzer exists for this format.</div>
               )}
-              {selected.counts?.total === 0 && selected.security_score !== '—' && (
+              {status === 'ANALYZED' && selected.counts?.total === 0 && (
                 <div className="rex-clean">✓ No findings in this file</div>
               )}
             </>
