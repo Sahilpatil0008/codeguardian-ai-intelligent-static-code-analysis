@@ -160,3 +160,20 @@ def test_square_root_program_now_produces_findings():
         assert f["type"] != "security"
         assert f["line"] > 0
         assert f["fix_summary"]
+    # undefined-names must NOT false-positive on this program: math, input,
+    # float, print are all builtins/stdlib, and num/result are locally bound
+    assert "CG-C110" not in ids
+
+
+def test_undefined_names_sound_on_other_sqrt_style_variants():
+    """Same confirmation across a few nearby shapes of the reported
+    program, so this isn't just one lucky case: a bare top-level script
+    (no function wrapper), and a version using math.log instead of sqrt."""
+    variants = [
+        'import math\nnum = float(input("n: "))\nprint(math.sqrt(num))\n',
+        'import math\n\n\ndef f(x):\n    if x > 0:\n        return math.log(x)\n    return None\n\n\nprint(f(2.0))\n',
+    ]
+    for code in variants:
+        report = analyze_code(code, "sqrt.py")
+        assert report["parse_ok"] is True
+        assert "CG-C110" not in _ids(report), f"false positive undefined-name in: {code!r}"

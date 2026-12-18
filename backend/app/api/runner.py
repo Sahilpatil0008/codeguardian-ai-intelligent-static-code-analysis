@@ -180,7 +180,11 @@ def run_isolated(code: str, timeout: float = DEFAULT_TIMEOUT, stdin_data: str | 
                     except Exception:
                         pass
                     return
-                stop_watchdog.wait(0.02)
+                # 5ms, not 20ms: a single large allocation (e.g. `'A' * N`)
+                # can finish and the whole child process can exit in under
+                # 50ms, so slower polling was racing the child's own
+                # lifetime and intermittently missing the peak entirely.
+                stop_watchdog.wait(0.005)
 
         threading.Thread(target=_watchdog, daemon=True).start()
         try:

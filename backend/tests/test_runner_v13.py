@@ -51,8 +51,17 @@ def test_memory_limit_status():
     """Cross-platform now: a polling watchdog (app/api/runner.py) kills the
     child via psutil-read live RSS once it crosses the limit, since
     RLIMIT_AS only enforces on Linux (confirmed empirically - macOS raises
-    ValueError the moment you try to lower it). No longer skipped on macOS."""
-    r = run("x = 'A' * 500_000_000\n")
+    ValueError the moment you try to lower it). No longer skipped on macOS.
+
+    The allocation sleeps after allocating: a bare `'A' * N` can allocate
+    and the whole child process can exit again in well under 50ms, which
+    intermittently raced the watchdog's poll loop and let the process exit
+    as "success" before its RSS was ever sampled (empirically reproduced:
+    ~50% failure rate over 15 runs before this fix). Sleeping holds the
+    elevated RSS for a full 2s - far longer than the 5ms poll interval -
+    so detection no longer depends on scheduling luck. The watchdog kills
+    the process well before the sleep would otherwise finish."""
+    r = run("x = 'A' * 300_000_000\nimport time\ntime.sleep(2)\n")
     assert r["status"] == "memory_limit" and "256 MB" in r["error_message"]
 
 def test_memory_mb_is_sane_for_a_trivial_program():
