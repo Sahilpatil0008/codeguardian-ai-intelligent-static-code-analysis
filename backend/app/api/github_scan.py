@@ -415,6 +415,40 @@ def download_tarball(owner: str, repo: str, ref: str) -> bytes:
     raise last or GithubError("NETWORK")
 
 
+def aggregate_file_entries(files_list: list[dict]) -> dict:
+    """Recomputes the repo-level aggregates (languages, averages, findings
+    totals, risk level) from a list of per-file entries - shared by a fresh
+    scan and by retry-failed-files so the two never compute this
+    differently. None scores (unparseable files) are excluded from averages
+    rather than treated as a real 0, same rule as the main scan loop."""
+    n = len(files_list)
+    total_findings = {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0}
+    probs, scores, quality_scores = [], [], []
+    lang_counts: dict[str, int] = {}
+    for f in files_list:
+        c = f["counts"]
+        for k in total_findings:
+            total_findings[k] += c.get(k, 0)
+        if f.get("security_score") is not None:
+            scores.append(f["security_score"])
+        if f.get("bug_probability") is not None:
+            probs.append(f["bug_probability"])
+        if f.get("quality") is not None:
+            quality_scores.append(f["quality"])
+        lang_counts[f["language"]] = lang_counts.get(f["language"], 0) + 1
+    return {
+        "files_scanned": n,
+        "languages": {k: round(v / n, 2) for k, v in sorted(lang_counts.items(), key=lambda kv: -kv[1])} if n else {},
+        "avg_bug_probability": round(sum(probs) / n, 3) if probs else 0.0,
+        "avg_security_score": round(sum(scores) / n) if scores else 100,
+        "avg_quality_score": round(sum(quality_scores) / n) if quality_scores else 100,
+        "findings": total_findings,
+        "risk_level": ("CRITICAL" if total_findings["critical"] > 0 else
+                       "HIGH" if total_findings["high"] > 0 else
+                       "MEDIUM" if total_findings["medium"] > 0 else "LOW"),
+    }
+
+
 def build_tree(paths: list[str]) -> dict:
     """Nested tree from flat paths, for the repository explorer UI."""
     root: dict = {"name": "", "children": {}}
@@ -503,9 +537,6 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
     """
     repo_key = f"{owner}/{repo}"
     files_analyzed: list[dict] = []
-    lang_counts: dict[str, int] = {}
-    total_findings = {"critical": 0, "high": 0, "medium": 0, "low": 0, "total": 0}
-    probs, scores, quality_scores = [], [], []
     cached_count = 0
     t0 = time.monotonic()
 
@@ -608,17 +639,6 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
                     yield {"progress": done_count, "total": total_batch, "current": rel,
                            "cached": was_cached, "elapsed": elapsed}
                     c = report["summary"]["counts"]
-                    for k in total_findings:
-                        total_findings[k] += c.get(k, 0)
-                    # None = file does not parse; excluded from averages rather
-                    # than treated as a real 0 (that would be a fake number too)
-                    if report["summary"]["bug_probability"] is not None:
-                        probs.append(report["summary"]["bug_probability"])
-                    if report["summary"]["security_score"] is not None:
-                        scores.append(report["summary"]["security_score"])
-                    if report["quality"]["score"] is not None:
-                        quality_scores.append(report["quality"]["score"])
-                    lang_counts[report["language"]] = lang_counts.get(report["language"], 0) + 1
                     viewable[rel] = content
                     files_analyzed.append({
                         "file": rel,
@@ -671,6 +691,8 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
     if not members:
         raise GithubError("NO_SOURCE")
 
+    aggregates = aggregate_file_entries(files_analyzed)
+
     scan = {
         "success": True,
         "repository": repo_key,
@@ -691,14 +713,12 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
         "resume_after": (files_analyzed[-1]["file"] if files_analyzed else None) if partial else None,
         "resumable": bool(partial and queued_remaining),
         "scan_seconds": round(time.monotonic() - t0, 2),
-        "languages": {k: round(v / n, 2) for k, v in sorted(lang_counts.items(), key=lambda kv: -kv[1])} if n else {},
-        "avg_bug_probability": round(sum(probs) / n, 3) if probs else 0.0,
-        "avg_security_score": round(sum(scores) / n) if scores else 100,
-        "avg_quality_score": round(sum(quality_scores) / n) if quality_scores else 100,
-        "findings": total_findings,
-        "risk_level": ("CRITICAL" if total_findings["critical"] > 0 else
-                       "HIGH" if total_findings["high"] > 0 else
-                       "MEDIUM" if total_findings["medium"] > 0 else "LOW"),
+        "languages": aggregates["languages"],
+        "avg_bug_probability": aggregates["avg_bug_probability"],
+        "avg_security_score": aggregates["avg_security_score"],
+        "avg_quality_score": aggregates["avg_quality_score"],
+        "findings": aggregates["findings"],
+        "risk_level": aggregates["risk_level"],
         "files": sorted(files_analyzed, key=lambda f: (-f["counts"]["total"], f["file"])),
         "tree": build_tree(list(tree_paths.keys())),
         "file_classification": tree_paths,
@@ -725,6 +745,104 @@ def _analyze_tarball(tar_bytes, owner, repo, ref, commit_sha, subpath, meta, url
     except Exception:
         scan["stored_id"] = None
     yield {"_final": True, "scan": scan, "files": files_analyzed}
+
+
+# ------------------------------------------------------------- retry failed files
+
+def retry_failed_files_stream(repo_id: int, predictor: Predictor | None = None, scan_id: str | None = None):
+    """Re-run analysis for every file whose stored status is ERROR, reusing
+    the content already captured at scan time (never re-downloads the
+    repository archive). Yields progress events like the main scan stream,
+    then a final {"stage": "done", "data": updated_scan}. Cooperatively
+    cancellable via the same cancel_scan()/scan_id mechanism as a full scan.
+
+    Honest about partial success: files that fail again stay ERROR and are
+    reported back in `still_failed`; nothing is marked analyzed unless it
+    genuinely re-parsed and re-scored this time.
+    """
+    try:
+        data = storage.get_repository(repo_id)
+        if data is None:
+            raise GithubError("NOT_FOUND", f"repository scan {repo_id} not found")
+        scan = data["scan"]
+        file_status: dict[str, dict] = dict(scan.get("file_status") or {})
+        contents: dict[str, str] = data.get("files") or {}
+        error_paths = sorted(p for p, s in file_status.items() if s.get("status") == "ERROR")
+
+        yield {"stage": "retry", "status": "running", "message": f"Retrying {len(error_paths)} failed file(s)…",
+               "progress": 0, "total": len(error_paths)}
+
+        if not error_paths:
+            yield {"stage": "done", "data": scan}
+            return
+
+        predictor = predictor or Predictor()
+        repo_key = scan.get("repository") or data["repo"]
+        commit_sha = scan.get("commit_sha") or data.get("commit_sha")
+        files_by_path = {f["file"]: f for f in scan.get("files", [])}
+        still_failed: list[str] = []
+        fixed = 0
+
+        for i, path in enumerate(error_paths, start=1):
+            if _is_cancelled(scan_id):
+                still_failed.extend(error_paths[i - 1:])
+                yield {"stage": "retry", "status": "running", "progress": i - 1, "total": len(error_paths),
+                       "message": "Retry cancelled by user"}
+                break
+            content = contents.get(path)
+            if content is None:
+                still_failed.append(path)
+                yield {"stage": "retry", "status": "running", "progress": i, "total": len(error_paths),
+                       "current": path, "error": True}
+                continue
+            try:
+                report = analyze_code(content, path, predictor)
+            except Exception:
+                still_failed.append(path)
+                yield {"stage": "retry", "status": "running", "progress": i, "total": len(error_paths),
+                       "current": path, "error": True}
+                continue
+
+            reason = file_status.get(path, {}).get("reason", "source")
+            file_status[path] = {"status": STATUS_ANALYZED, "reason": reason, "content_available": True}
+            c = report["summary"]["counts"]
+            files_by_path[path] = {
+                "file": path, "language": report["language"], "risk_level": report["summary"]["risk_level"],
+                "security_score": report["summary"]["security_score"], "bug_probability": report["summary"]["bug_probability"],
+                "grade": report["summary"]["grade"], "quality": report["quality"]["score"], "counts": c,
+                "findings": report["findings"][:20], "hotspots": report["hotspots"][:5], "cached": False,
+            }
+            if commit_sha:
+                try:
+                    file_hash = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
+                    storage.put_cached_file_report(repo_key, commit_sha, file_hash, report)
+                except Exception:
+                    pass
+            fixed += 1
+            yield {"stage": "retry", "status": "running", "progress": i, "total": len(error_paths), "current": path}
+
+        files_list = list(files_by_path.values())
+        aggregates = aggregate_file_entries(files_list)
+        scan = {
+            **scan,
+            "files": sorted(files_list, key=lambda f: (-f["counts"]["total"], f["file"])),
+            "file_status": file_status,
+            "files_scanned": aggregates["files_scanned"],
+            "languages": aggregates["languages"],
+            "avg_bug_probability": aggregates["avg_bug_probability"],
+            "avg_security_score": aggregates["avg_security_score"],
+            "avg_quality_score": aggregates["avg_quality_score"],
+            "findings": aggregates["findings"],
+            "risk_level": aggregates["risk_level"],
+            "counts_detail": {**(scan.get("counts_detail") or {}),
+                              "analyzed": aggregates["files_scanned"], "errored": len(still_failed)},
+        }
+        storage.update_repository_summary(repo_id, scan)
+        yield {"stage": "retry", "status": "ok",
+               "message": f"Retried {len(error_paths)} file(s): {fixed} fixed, {len(still_failed)} still failing"}
+        yield {"stage": "done", "data": scan}
+    finally:
+        _clear_cancel(scan_id)
 
 
 # ------------------------------------------------------------- sync wrapper

@@ -817,3 +817,127 @@ def test_bad_url_scan_returns_structured_error():
     r = client.post("/api/analyze/github", json={"url": "https://not-github.example/a/b"})
     assert r.status_code == 400
     assert r.json()["error_type"] == "BLOCKED_HOST"
+
+
+# ------------------------------------------------------------- Phase 4 fix-up: retry failed files
+
+def test_retry_failed_files_fixes_recoverable_and_keeps_still_broken(monkeypatch):
+    """A repo scan with two files that crash the analyzer. Retry re-runs
+    analysis using the content already stored (no re-download): one of the
+    two is retried with the underlying bug fixed and must flip to ANALYZED;
+    the other keeps failing and must honestly stay ERROR - never fake a fix."""
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    files = {
+        "retryfix-main/good.py": "retry_fix_good_marker = 1\n",
+        "retryfix-main/flaky.py": "retry_fix_flaky_marker = 2\n",
+        "retryfix-main/broken.py": "retry_fix_broken_marker = 3\n",
+    }
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar(files))
+
+    real_analyze = gs.analyze_code
+    def first_pass(content, filename, predictor):
+        if filename in ("flaky.py", "broken.py"):
+            raise ValueError("simulated parser crash")
+        return real_analyze(content, filename, predictor)
+    monkeypatch.setattr(gs, "analyze_code", first_pass)
+
+    scan = gs.scan_repository("https://github.com/retryfix/repo")
+    repo_id = scan["stored_id"]
+    assert scan["file_status"]["flaky.py"]["status"] == "ERROR"
+    assert scan["file_status"]["broken.py"]["status"] == "ERROR"
+    assert scan["counts_detail"]["errored"] == 2
+
+    def second_pass(content, filename, predictor):
+        if filename == "broken.py":
+            raise ValueError("still broken")
+        return real_analyze(content, filename, predictor)
+    monkeypatch.setattr(gs, "analyze_code", second_pass)
+
+    events = list(gs.retry_failed_files_stream(repo_id))
+    updated = next(e["data"] for e in events if e["stage"] == "done")
+
+    assert updated["file_status"]["flaky.py"]["status"] == "ANALYZED"
+    assert updated["file_status"]["flaky.py"]["content_available"] is True
+    assert updated["file_status"]["broken.py"]["status"] == "ERROR"
+    assert updated["file_status"]["good.py"]["status"] == "ANALYZED"
+    assert updated["counts_detail"]["errored"] == 1
+    assert updated["files_scanned"] == 2
+    assert {f["file"] for f in updated["files"]} == {"good.py", "flaky.py"}
+
+    # persisted: re-fetching the stored scan reflects the retry, not the original
+    reloaded = storage.get_repository(repo_id)
+    assert reloaded["scan"]["file_status"]["flaky.py"]["status"] == "ANALYZED"
+    assert reloaded["scan"]["counts_detail"]["errored"] == 1
+
+
+def test_retry_failed_files_no_errors_is_a_no_op(monkeypatch):
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar({"retrynoop-main/ok.py": "retry_noop_marker = 1\n"}))
+    scan = gs.scan_repository("https://github.com/retrynoop/repo")
+    repo_id = scan["stored_id"]
+
+    events = list(gs.retry_failed_files_stream(repo_id))
+    first = events[0]
+    assert first["stage"] == "retry" and first["total"] == 0
+    updated = next(e["data"] for e in events if e["stage"] == "done")
+    assert updated["file_status"] == scan["file_status"]
+
+
+def test_retry_failed_files_unknown_repo_id_raises_not_found():
+    with pytest.raises(gs.GithubError) as e:
+        list(gs.retry_failed_files_stream(999_999_999))
+    assert e.value.error_type == "NOT_FOUND"
+
+
+def test_retry_failed_files_endpoint_updates_stored_scan(monkeypatch):
+    """End-to-end through the real HTTP route (not just the generator)."""
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar({"retryep-main/flaky.py": "retry_endpoint_marker = 1\n"}))
+
+    real_analyze = gs.analyze_code
+    monkeypatch.setattr(gs, "analyze_code", lambda c, f, p: (_ for _ in ()).throw(ValueError("boom")))
+    scan = gs.scan_repository("https://github.com/retryep/repo")
+    repo_id = scan["stored_id"]
+    assert scan["file_status"]["flaky.py"]["status"] == "ERROR"
+
+    monkeypatch.setattr(gs, "analyze_code", real_analyze)
+    r = client.post(f"/api/repository/{repo_id}/retry-failed", json={})
+    assert r.status_code == 200
+    frames = [line for line in r.text.split("\n\n") if line.startswith("data: ")]
+    events = [json.loads(f[len("data: "):]) for f in frames]
+    final = next(e["data"] for e in events if e["stage"] == "done")
+    assert final["file_status"]["flaky.py"]["status"] == "ANALYZED"
+
+    reloaded = client.get(f"/api/repository/{repo_id}").json()
+    assert reloaded["scan"]["file_status"]["flaky.py"]["status"] == "ANALYZED"
+
+
+def test_retry_failed_files_cancel_mid_retry(monkeypatch):
+    """Cancelling a retry in progress must stop early (cooperatively) and
+    leave the un-retried files honestly as still-ERROR, not silently
+    skipped-but-marked-fixed."""
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    files = {f"retrycancel-main/bad{i}.py": f"retry_cancel_marker_{i} = 1\n" for i in range(5)}
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar(files))
+    monkeypatch.setattr(gs, "analyze_code", lambda c, f, p: (_ for _ in ()).throw(ValueError("boom")))
+    scan = gs.scan_repository("https://github.com/retrycancel/repo")
+    repo_id = scan["stored_id"]
+    assert scan["counts_detail"]["errored"] == 5
+
+    def fake_analyze(content, filename, predictor):
+        gs.cancel_scan("retry-cancel-test")   # cancel as soon as retry starts working
+        raise ValueError("boom")              # this one still fails; the NEXT iteration sees the cancel
+    monkeypatch.setattr(gs, "analyze_code", fake_analyze)
+
+    events = list(gs.retry_failed_files_stream(repo_id, scan_id="retry-cancel-test"))
+    final = next(e["data"] for e in events if e["stage"] == "done")
+    assert final["counts_detail"]["errored"] >= 1, "cancelling mid-retry must leave at least one file still ERROR"
+    assert not gs._is_cancelled("retry-cancel-test")

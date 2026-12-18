@@ -39,7 +39,8 @@ from ..ml.predictor import Predictor
 from ..samples import SAMPLES
 from .chat import respond as chat_respond
 from .complete import complete as autocomplete
-from .github_scan import GithubError, cancel_scan, normalize_url, scan_repository, scan_repository_stream
+from .github_scan import (GithubError, cancel_scan, normalize_url, retry_failed_files_stream,
+                          scan_repository, scan_repository_stream)
 from .runner import parse_traceback, run_isolated
 
 router = APIRouter(prefix="/api")
@@ -81,6 +82,10 @@ class GithubRequest(BaseModel):
 
 class CancelRequest(BaseModel):
     scan_id: str
+
+
+class RetryFailedRequest(BaseModel):
+    scan_id: str | None = Field(default=None)   # enables cancelling a running retry
 
 
 class UrlRequest(BaseModel):
@@ -204,30 +209,28 @@ def repository_validate(req: UrlRequest):
         return _github_error_response(e)
 
 
-@router.post("/repository/scan")
-async def repository_scan(req: GithubRequest):
-    """Server-Sent-Events scan with real progress stages (stage, file i/N,
-    elapsed, cache hits) as the bounded thread pool completes each file."""
+def _sse_stream(make_events):
+    """Bridges a SYNC generator of event dicts (from github_scan.py) into an
+    async Server-Sent-Events response without blocking the event loop.
+    Shared by /repository/scan and /repository/{id}/retry-failed so both
+    get identical progress-streaming/error-framing behaviour for free."""
     import asyncio
+    import threading
     from fastapi.responses import StreamingResponse
 
     async def event_stream():
         queue: list = []
 
-        def collect(evt):                    # called from the sync generator
+        def collect(evt):
             queue.append(evt)
 
         def run_sync():
             try:
-                for ev in scan_repository_stream(req.url, req.max_files, _predictor, req.resume_after,
-                                                 include_tests=req.include_tests,
-                                                 max_file_size_kb=req.max_file_size_kb):
+                for ev in make_events():
                     collect(ev)
             except GithubError as e:
                 collect({"stage": "error", **e.payload()})
 
-        # bridge sync generator into async SSE without blocking the loop
-        import threading
         done = threading.Event()
 
         def worker():
@@ -249,6 +252,15 @@ async def repository_scan(req: GithubRequest):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@router.post("/repository/scan")
+async def repository_scan(req: GithubRequest):
+    """Server-Sent-Events scan with real progress stages (stage, file i/N,
+    elapsed, cache hits) as the bounded thread pool completes each file."""
+    return _sse_stream(lambda: scan_repository_stream(
+        req.url, req.max_files, _predictor, req.resume_after,
+        include_tests=req.include_tests, max_file_size_kb=req.max_file_size_kb))
+
+
 @router.post("/repository/cancel")
 def repository_cancel(req: CancelRequest):
     """Best-effort cooperative cancel for an in-progress /repository/scan -
@@ -257,6 +269,15 @@ def repository_cancel(req: CancelRequest):
     file-cap stop)."""
     cancel_scan(req.scan_id)
     return {"success": True}
+
+
+@router.post("/repository/{repo_id}/retry-failed")
+async def repository_retry_failed(repo_id: int, req: RetryFailedRequest):
+    """Server-Sent-Events retry of every ERROR-status file in a stored
+    repository scan, reusing already-captured content (no re-download).
+    Updates the stored scan in place so a page reload keeps the retry
+    result."""
+    return _sse_stream(lambda: retry_failed_files_stream(repo_id, _predictor, scan_id=req.scan_id))
 
 
 # ------------------------------------------------------------- fix workflow

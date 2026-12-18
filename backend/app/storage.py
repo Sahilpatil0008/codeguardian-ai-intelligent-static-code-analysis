@@ -243,3 +243,16 @@ def get_repository(repo_id: int) -> dict | None:
         "scan": json.loads(row["summary_json"]),
         "files": json.loads(row["files_json"] or "{}"),
     }
+
+
+def update_repository_summary(repo_id: int, scan: dict) -> bool:
+    """Overwrites a stored scan's summary_json in place (e.g. after retrying
+    ERROR files) - never touches files_json/commit_sha, since retry re-uses
+    the content already stored for that commit. Returns False if the row no
+    longer exists (repo_id never created, or pruned since)."""
+    init()
+    scan_no_files = {**scan, "files": scan["files"], "_contents": None}
+    with _DB_LOCK, _conn() as c:
+        cur = c.execute("UPDATE repositories SET summary_json=? WHERE id=?",
+                        (json.dumps(scan_no_files), repo_id))
+        return cur.rowcount > 0

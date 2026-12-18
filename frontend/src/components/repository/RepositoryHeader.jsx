@@ -1,10 +1,10 @@
-import React, { useState } from 'react'
-import { GitBranch, GitCommitHorizontal, Star, ExternalLink, Download, FileJson, FileCode2, RotateCcw, Database } from 'lucide-react'
+import React, { useRef, useState } from 'react'
+import { GitBranch, GitCommitHorizontal, Star, ExternalLink, Download, FileJson, FileCode2, RotateCcw, Database, RefreshCw } from 'lucide-react'
 import { Card, CardBody } from '../ui/Card.jsx'
 import { Badge } from '../ui/Badge.jsx'
 import { Button } from '../ui/Button.jsx'
 import { Dialog } from '../ui/Dialog.jsx'
-import { exportSarif } from '../../api.js'
+import { exportSarif, retryFailedFiles, cancelRepositoryScan, normalizeError } from '../../api.js'
 import { downloadBlob } from '../../lib/download.js'
 import { flattenRepoFindings } from '../../lib/repoAggregate.js'
 
@@ -15,8 +15,12 @@ const RISK_TONE = { CRITICAL: 'danger', HIGH: 'danger', MEDIUM: 'warning', LOW: 
  * scan ran against (when GitHub's API returned one), and how much of this
  * scan was served from the per-file cache.
  */
-export function RepositoryHeader({ repo, onResume, resuming }) {
+export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
   const [exportOpen, setExportOpen] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [retryProgress, setRetryProgress] = useState(null)
+  const [retryError, setRetryError] = useState(null)
+  const retryScanId = useRef(null)
 
   const downloadJson = () => {
     downloadBlob(`${repo.name}-scan.json`, JSON.stringify(repo, null, 2))
@@ -31,6 +35,30 @@ export function RepositoryHeader({ repo, onResume, resuming }) {
     const sarif = await exportSarif({ filename: repo.name, findings })
     downloadBlob(`${repo.name}.sarif`, JSON.stringify(sarif, null, 2), 'application/json')
     setExportOpen(false)
+  }
+
+  const errored = repo.counts_detail?.errored || 0
+
+  const retryFailed = async () => {
+    if (!repo.stored_id) return
+    const scanId = `retry-${repo.stored_id}-${Date.now()}`
+    retryScanId.current = scanId
+    setRetrying(true); setRetryError(null)
+    setRetryProgress({ current: 0, total: errored })
+    try {
+      const updated = await retryFailedFiles(repo.stored_id, (evt) => {
+        if (typeof evt.progress === 'number') setRetryProgress({ current: evt.progress, total: evt.total ?? errored })
+      }, scanId)
+      onRetried?.(updated)
+    } catch (e) {
+      setRetryError(normalizeError(e, 'Retry failed.'))
+    } finally {
+      setRetrying(false)
+    }
+  }
+
+  const cancelRetry = () => {
+    if (retryScanId.current) cancelRepositoryScan(retryScanId.current).catch(() => {})
   }
 
   return (
@@ -87,6 +115,7 @@ export function RepositoryHeader({ repo, onResume, resuming }) {
 
         {!!repo.counts_detail && (
           <div className="mt-2 text-xs text-muted">
+            {errored > 0 && <span className="text-critical">{errored} failed to analyse · </span>}
             {repo.counts_detail.ignored > 0 && <span>{repo.counts_detail.ignored} ignored (lock/minified/vendor) · </span>}
             {repo.counts_detail.large > 0 && <span>{repo.counts_detail.large} too large to analyse · </span>}
             {repo.counts_detail.unsupported > 0 && <span>{repo.counts_detail.unsupported} unsupported format · </span>}
@@ -94,6 +123,27 @@ export function RepositoryHeader({ repo, onResume, resuming }) {
             {repo.counts_detail.configuration > 0 && <span>{repo.counts_detail.configuration} config · </span>}
             {repo.counts_detail.asset > 0 && <span>{repo.counts_detail.asset} binary/asset</span>}
           </div>
+        )}
+
+        {errored > 0 && repo.stored_id != null && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-critical/30 bg-critical/10 px-3 py-2 text-sm text-text">
+            {!retrying ? (
+              <>
+                <span>⚠ {errored} file(s) failed to analyse (analyzer error, content still available).</span>
+                <Button variant="primary" size="sm" onClick={retryFailed} className="ml-auto">
+                  <RefreshCw className="size-4" /> Retry failed ({errored})
+                </Button>
+              </>
+            ) : (
+              <>
+                <span>Retrying {retryProgress?.current ?? 0}/{retryProgress?.total ?? errored} file(s)…</span>
+                <Button variant="secondary" size="sm" onClick={cancelRetry} className="ml-auto">✕ Cancel</Button>
+              </>
+            )}
+          </div>
+        )}
+        {retryError && (
+          <div className="mt-2 rounded-md border border-critical/30 bg-critical/10 px-3 py-2 text-xs text-critical">{retryError}</div>
         )}
       </CardBody>
 

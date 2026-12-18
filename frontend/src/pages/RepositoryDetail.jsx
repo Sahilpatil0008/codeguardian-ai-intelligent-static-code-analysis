@@ -65,7 +65,7 @@ export default function RepositoryDetail() {
         const bugCount = shaped.findings.filter((f) => isReliabilityFinding(f)).length
         return (
           <>
-            <RepositoryHeader repo={repo} />
+            <RepositoryHeader repo={repoWithId} onRetried={(updated) => setData((d) => ({ ...d, scan: updated }))} />
             <QualityGateBanner gate={gate} />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <RatingCard title="Security" rating={securityRating} metricValue={securityCount} metricLabel={securityCount === 1 ? 'security finding' : 'security findings'} explanation={RATING_EXPLANATIONS.security} />

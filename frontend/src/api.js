@@ -244,6 +244,40 @@ export async function scanRepositoryStream(url, maxFiles, onEvent, resumeAfter, 
   return final
 }
 
+export async function retryFailedFiles(repoId, onEvent, scanId) {
+  const res = await fetch(`${BASE}/api/repository/${repoId}/retry-failed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scan_id: scanId || null }),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.message || `Retry failed (${res.status})`)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let final = null
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const frames = buffer.split('\n\n')
+    buffer = frames.pop()
+    for (const frame of frames) {
+      const line = frame.split('\n').find((l) => l.startsWith('data: '))
+      if (!line) continue
+      const evt = JSON.parse(line.slice(6))
+      if (evt.stage === 'done') { final = evt.data }
+      else if (evt.stage === 'error') {
+        throw Object.assign(new Error(evt.message || 'Retry failed.'), { errorType: evt.error_type })
+      } else { onEvent?.(evt) }
+    }
+  }
+  if (!final) throw new Error('Retry ended without a result.')
+  return final
+}
+
 export async function fetchRepoFile(repoId, path) {
   const res = await fetch(`${BASE}/api/repository/${repoId}/file?path=${encodeURIComponent(path)}`)
   if (!res.ok) throw new Error('File not available')

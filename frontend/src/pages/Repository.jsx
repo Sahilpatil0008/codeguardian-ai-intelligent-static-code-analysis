@@ -114,7 +114,7 @@ export default function Repository() {
         }
       />
 
-      <RepositoryHeader repo={repoReport} onResume={runRepoScan} resuming={repoLoading} />
+      <RepositoryHeader repo={repoReport} onResume={runRepoScan} resuming={repoLoading} onRetried={setRepoReport} />
 
       <QualityGateBanner gate={gate} />
 
