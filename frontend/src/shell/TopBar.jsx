@@ -6,6 +6,7 @@ import { Button } from '../components/ui/Button.jsx'
 import { useAppState } from '../state/AppStateContext.jsx'
 import { ThemeToggle } from './ThemeToggle.jsx'
 import { HealthIndicator } from './HealthIndicator.jsx'
+import { Logo } from '../components/ui/Logo.jsx'
 
 export function TopBar({ onOpenPalette, onToggleAssistant }) {
   const { filename, language, repoUrl, runAnalysis } = useAppState()
@@ -15,7 +16,8 @@ export function TopBar({ onOpenPalette, onToggleAssistant }) {
 
   return (
     <header className="flex h-[48px] shrink-0 items-center gap-3 border-b border-border bg-panel px-4">
-      <div className="flex items-center gap-1.5 text-sm font-semibold text-text">
+      <div className="flex items-center gap-2 text-sm font-semibold text-text">
+        <Logo size={20} />
         CodeGuardian AI
       </div>
 

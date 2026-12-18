@@ -15,6 +15,7 @@ import { IssueRow } from '../components/issues/IssueRow.jsx'
 import { IssueDetailPane } from '../components/issues/IssueDetailPane.jsx'
 import { filterIssues, sortIssues, groupIssues, EMPTY_FILTERS } from '../lib/issueFilters.js'
 import { useMediaQuery } from '../state/useMediaQuery.js'
+import { useSettings } from '../state/useSettings.js'
 
 const GROUP_LABELS = { file: 'File', rule: 'Rule', severity: 'Severity' }
 
@@ -25,6 +26,8 @@ export default function Issues() {
   } = useAppState()
   const navigate = useNavigate()
   const isSmallScreen = useMediaQuery('(max-width: 1023px)')
+  const { settings } = useSettings()
+  const disabledRuleIds = useMemo(() => new Set(settings.disabledRuleIds || []), [settings.disabledRuleIds])
 
   const [filters, setFilters] = useState(EMPTY_FILTERS)
   const [sortBy, setSortBy] = useState('severity')
@@ -48,7 +51,12 @@ export default function Issues() {
     return [...openFindings, ...fixedRows]
   }, [report, fixAttempts, filename, language])
 
-  const filtered = useMemo(() => filterIssues(rows, filters), [rows, filters])
+  const hiddenCount = useMemo(() => rows.filter((r) => disabledRuleIds.has(r.rule_id)).length, [rows, disabledRuleIds])
+  const visibleRows = useMemo(
+    () => disabledRuleIds.size ? rows.filter((r) => !disabledRuleIds.has(r.rule_id)) : rows,
+    [rows, disabledRuleIds]
+  )
+  const filtered = useMemo(() => filterIssues(visibleRows, filters), [visibleRows, filters])
   const sorted = useMemo(() => sortIssues(filtered, sortBy), [filtered, sortBy])
   const groups = useMemo(() => groupIssues(sorted, groupBy === 'none' ? null : groupBy), [sorted, groupBy])
 
@@ -91,7 +99,8 @@ export default function Issues() {
     <div>
       <PageHeader
         title="Issues"
-        subtitle={`${filtered.length} of ${rows.length} shown · ${filename}`}
+        subtitle={`${filtered.length} of ${visibleRows.length} shown · ${filename}`
+          + (hiddenCount ? ` · ${hiddenCount} hidden (disabled in Rules)` : '')}
         actions={
           <>
             <Button variant="secondary" size="sm" onClick={() => setExplainOpen(true)} disabled={!filtered.length}>
@@ -129,7 +138,7 @@ export default function Issues() {
       </div>
 
       <div className="flex gap-4">
-        <FacetPanel rows={rows} filters={filters} onChange={setFilters} />
+        <FacetPanel rows={visibleRows} filters={filters} onChange={setFilters} />
 
         <div className="min-w-0 flex-1 rounded-lg border border-border bg-panel">
           {sorted.length === 0 ? (

@@ -1,8 +1,9 @@
 import React from 'react'
 import { NavLink } from 'react-router-dom'
-import { LayoutDashboard, ShieldCheck, GitFork, Flame, History, Settings, ShieldHalf } from 'lucide-react'
+import { LayoutDashboard, ShieldCheck, GitFork, Flame, History, Settings } from 'lucide-react'
 import { cn } from '../components/ui/cn.js'
 import { Tooltip } from '../components/ui/Tooltip.jsx'
+import { Logo } from '../components/ui/Logo.jsx'
 
 /**
  * 56px icon-only rail (SPEC_UI_V2): logo + top-level sections. Per-project
@@ -21,8 +22,8 @@ const ITEMS = [
 export function LeftNav() {
   return (
     <nav aria-label="Primary" className="flex w-[56px] shrink-0 flex-col items-center border-r border-border bg-rail py-2">
-      <NavLink to="/" aria-label="CodeGuardian AI home" className="mb-2 flex size-9 items-center justify-center rounded-md text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-        <ShieldHalf className="size-5" aria-hidden="true" />
+      <NavLink to="/" aria-label="CodeGuardian AI home" className="mb-2 flex size-9 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        <Logo size={22} />
       </NavLink>
       <ul className="flex flex-1 flex-col items-center gap-1">
         {ITEMS.map((item) => {

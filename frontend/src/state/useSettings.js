@@ -9,6 +9,7 @@ export const DEFAULT_SETTINGS = {
   repoMaxFiles: 100000, // effectively "no cap" - matches the current hardcoded behaviour
   repoIncludeTests: true,
   repoMaxFileSizeKb: null, // null = backend default (1 MB)
+  disabledRuleIds: [], // local-only: hides matching findings in Issues/Overview lists, never changes what the engine detects
 }
 
 function load() {

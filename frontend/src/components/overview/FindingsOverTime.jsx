@@ -1,5 +1,5 @@
 import React from 'react'
-import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RTooltip, ResponsiveContainer } from 'recharts'
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip as RTooltip, Legend, ResponsiveContainer } from 'recharts'
 import { Card, CardHeader } from '../ui/Card.jsx'
 import { EmptyState } from '../ui/EmptyState.jsx'
 import { TrendingUp } from 'lucide-react'
@@ -61,9 +61,10 @@ export function FindingsOverTime({ history = [] }) {
               contentStyle={{ background: 'var(--app-panel)', border: '1px solid var(--app-border-lite)', borderRadius: 8, fontSize: 12 }}
               labelStyle={{ color: 'var(--app-text)' }}
             />
-            <Area type="monotone" dataKey="critical" stackId="1" stroke="var(--app-critical)" fill="url(#fillCritical)" strokeWidth={1.5} />
-            <Area type="monotone" dataKey="high" stackId="1" stroke="var(--app-high)" fill="url(#fillHigh)" strokeWidth={1.5} />
-            <Area type="monotone" dataKey="medium" stackId="1" stroke="var(--app-medium)" fill="url(#fillMedium)" strokeWidth={1.5} />
+            <Legend wrapperStyle={{ fontSize: 11 }} />
+            <Area type="monotone" dataKey="critical" name="Critical" stackId="1" stroke="var(--app-critical)" fill="url(#fillCritical)" strokeWidth={1.5} />
+            <Area type="monotone" dataKey="high" name="High" stackId="1" stroke="var(--app-high)" fill="url(#fillHigh)" strokeWidth={1.5} />
+            <Area type="monotone" dataKey="medium" name="Medium" stackId="1" stroke="var(--app-medium)" fill="url(#fillMedium)" strokeWidth={1.5} />
           </AreaChart>
         </ResponsiveContainer>
       </div>

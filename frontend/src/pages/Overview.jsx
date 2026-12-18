@@ -4,6 +4,7 @@ import { ShieldCheck, GitFork, History as HistoryIcon } from 'lucide-react'
 import { useAppState } from '../state/AppStateContext.jsx'
 import { PageHeader } from '../shell/PageHeader.jsx'
 import { EmptyState } from '../components/ui/EmptyState.jsx'
+import { Logo } from '../components/ui/Logo.jsx'
 import { Skeleton } from '../components/ui/Skeleton.jsx'
 import { Button } from '../components/ui/Button.jsx'
 import { Tooltip } from '../components/ui/Tooltip.jsx'
@@ -60,7 +61,7 @@ export default function Overview() {
   if (!report) {
     return (
       <EmptyState
-        icon={ShieldCheck}
+        icon={Logo}
         title="Understand your code before attackers do."
         description="Analyze some code or scan a repository to see the quality gate, ratings and findings breakdown here."
         action={
@@ -76,6 +77,8 @@ export default function Overview() {
 
   const s = report.summary
   const findings = report.findings || []
+  const disabledRuleIds = new Set(settings.disabledRuleIds || [])
+  const visibleFindings = disabledRuleIds.size ? findings.filter((f) => !disabledRuleIds.has(f.rule_id)) : findings
   const securityRating = computeSecurityRating(findings)
   const reliabilityRating = computeReliabilityRating(findings)
   const maintainabilityRating = computeMaintainabilityRating(report.quality?.score)
@@ -169,7 +172,7 @@ export default function Overview() {
       />
 
       <IssuesTable
-        findings={findings}
+        findings={visibleFindings}
         filename={filename}
         onOpen={(f) => { setJumpLine({ line: f.line, ts: Date.now() }); navigate('/analyze') }}
       />

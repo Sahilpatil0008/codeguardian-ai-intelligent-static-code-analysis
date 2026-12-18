@@ -11,9 +11,20 @@ const SEVERITY_COLOR = {
   NONE: 'var(--app-dim)',
 }
 
+const LEGEND = [
+  ['CRITICAL', 'Critical'],
+  ['HIGH', 'High'],
+  ['MEDIUM', 'Medium'],
+  ['LOW', 'Low'],
+  ['NONE', 'Clean'],
+]
+
 const TILE_W = 46
 const TILE_H = 26
 const MAX_BLOCK_H = 70
+// Always-on labels only make sense up to this many blocks - beyond that
+// they'd overlap and hover is the only legible option.
+const ALWAYS_LABEL_MAX = 10
 
 /** Isometric projection: grid (col,row) -> screen (x,y). Standard 2:1 iso. */
 function project(col, row) {
@@ -56,10 +67,11 @@ export function CodeCity({ hotspots = [], onSelect }) {
   const minX = Math.min(...positions.map((p) => p.x)) - TILE_W
   const maxX = Math.max(...positions.map((p) => p.x)) + TILE_W
   const maxY = Math.max(...positions.map((p) => p.y)) + TILE_H + 24
-  const minY = Math.min(...blocks.map((b, i) => positions[i].y - b.height - TILE_H)) - 24
+  const minY = Math.min(...blocks.map((b, i) => positions[i].y - b.height - TILE_H)) - 30
   const width = maxX - minX
   const height = maxY - minY
   const viewBox = `${minX} ${minY} ${width} ${height}`
+  const alwaysLabel = blocks.length <= ALWAYS_LABEL_MAX
 
   const ordered = blocks
     .map((b, i) => ({ ...b, ...positions[i] }))
@@ -68,13 +80,20 @@ export function CodeCity({ hotspots = [], onSelect }) {
   return (
     <Card>
       <CardHeader title="Code City" subtitle={`${blocks.length} function(s) in this file - height = issues, colour = worst severity`} />
-      <div className="overflow-x-auto p-4">
-        <svg viewBox={viewBox} width="100%" height={Math.min(420, Math.max(220, height))} role="img" aria-label="Code City: one block per function">
+      <div className="flex justify-center overflow-x-auto p-4">
+        <svg
+          viewBox={viewBox}
+          width={Math.min(560, width)}
+          height={Math.min(340, height)}
+          role="img"
+          aria-label="Code City: one block per function"
+        >
           {ordered.map((b) => {
             const hw = TILE_W / 2
             const hh = TILE_H / 2
             const H = b.height
             const isHover = hovered === b.key
+            const showLabel = isHover || alwaysLabel
             // local (0,0) = ground front corner; SVG y grows downward, so "up" is negative y.
             const rightFace = `0,0 0,${-H} ${hw},${-H - hh} ${hw},${-hh}`
             const leftFace = `0,0 0,${-H} ${-hw},${-H - hh} ${-hw},${-hh}`
@@ -90,7 +109,7 @@ export function CodeCity({ hotspots = [], onSelect }) {
                 <polygon points={leftFace} fill={b.color} opacity={0.55} />
                 <polygon points={rightFace} fill={b.color} opacity={0.8} />
                 <polygon points={topFace} fill={b.color} stroke="var(--app-bg)" strokeWidth="0.5" />
-                {isHover && (
+                {showLabel && (
                   <text x="0" y={-H - TILE_H - 6} textAnchor="middle" fontSize="9" fill="var(--app-text)" fontFamily="var(--app-font-mono)">
                     {b.name}
                   </text>
@@ -99,6 +118,14 @@ export function CodeCity({ hotspots = [], onSelect }) {
             )
           })}
         </svg>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-4 py-2 text-xs text-muted">
+        {LEGEND.map(([key, label]) => (
+          <span key={key} className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-2 rounded-sm" style={{ background: SEVERITY_COLOR[key] }} />
+            {label}
+          </span>
+        ))}
       </div>
       {hovered && (() => {
         const b = ordered.find((x) => x.key === hovered)

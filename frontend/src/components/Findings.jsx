@@ -21,11 +21,15 @@ export default function Findings({ findings, onJump, onExplain, code, filename, 
     )
   }
 
+  // Severity first (so sections are always contiguous - SPEC_UI_V2 asks for
+  // severity-grouped findings on this page), priority within a severity.
   const sorted = [...findings].sort(
-    (a, b) => (b.priority ?? 0) - (a.priority ?? 0) || SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || a.line - b.line
+    (a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || (b.priority ?? 0) - (a.priority ?? 0) || a.line - b.line
   )
+  const sevCounts = findings.reduce((acc, f) => ((acc[f.severity] = (acc[f.severity] || 0) + 1), acc), {})
   const pages = Math.ceil(sorted.length / PAGE)
   const visible = pages > 1 ? sorted.slice(page * PAGE, (page + 1) * PAGE) : sorted
+  let lastSeverity = null
 
   return (
     <div>
@@ -35,8 +39,16 @@ export default function Findings({ findings, onJump, onExplain, code, filename, 
       {visible.map((f) => {
         const id = f.id || `${f.rule_id}-${f.line}`
         const open = openId === id
+        const showHeader = f.severity !== lastSeverity
+        lastSeverity = f.severity
         return (
-          <div key={id} className={`finding ${open ? 'open' : ''}`}>
+          <React.Fragment key={id}>
+          {showHeader && (
+            <div className="sticky top-0 z-[1] bg-panel-2 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-dim">
+              {f.severity} ({sevCounts[f.severity]})
+            </div>
+          )}
+          <div className={`finding ${open ? 'open' : ''}`}>
             <div className="finding-row" onClick={() => { setOpenId(open ? null : id); onJump(f) }}>
               <span className={`sev-tag sev-${f.severity}`}>{f.severity}</span>
               <div style={{ minWidth: 0 }}>
@@ -92,6 +104,7 @@ export default function Findings({ findings, onJump, onExplain, code, filename, 
               </div>
             )}
           </div>
+          </React.Fragment>
         )
       })}
       {pages > 1 && (

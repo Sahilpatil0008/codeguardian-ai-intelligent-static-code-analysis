@@ -74,6 +74,8 @@ export default function HistoryPage() {
   const [languageFilter, setLanguageFilter] = useState('')
   const [expanded, setExpanded] = useState(null)
   const [selected, setSelected] = useState([])
+  const [page, setPage] = useState(0)
+  const PAGE_SIZE = 25
 
   useEffect(() => {
     fetchHistory(100).then(setItems).catch((e) => setError(e.message))
@@ -90,6 +92,10 @@ export default function HistoryPage() {
       (!q || h.name.toLowerCase().includes(q))
     )
   }, [items, query, riskFilter, languageFilter])
+
+  useEffect(() => { setPage(0) }, [query, riskFilter, languageFilter])
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const pageRows = filtered.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE)
 
   const toggleSelected = (id) => {
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : s.length >= 2 ? [s[1], id] : [...s, id]))
@@ -141,7 +147,7 @@ export default function HistoryPage() {
                 </TRow>
               </THead>
               <tbody>
-                {filtered.map((h) => (
+                {pageRows.map((h) => (
                   <React.Fragment key={h.id}>
                     <TRow className="cursor-pointer" onClick={() => setExpanded(expanded === h.id ? null : h.id)}>
                       <TD onClick={(e) => e.stopPropagation()}>
@@ -175,6 +181,16 @@ export default function HistoryPage() {
               </tbody>
             </Table>
             {filtered.length === 0 && <p className="p-4 text-sm text-muted">No scans match these filters.</p>}
+            {pageCount > 1 && (
+              <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2 text-xs text-muted">
+                <span>{page * PAGE_SIZE + 1}-{Math.min(filtered.length, (page + 1) * PAGE_SIZE)} of {filtered.length}</span>
+                <div className="flex items-center gap-2">
+                  <button className="rounded border border-border-lite px-2 py-1 disabled:opacity-40" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>Prev</button>
+                  <span>Page {page + 1} / {pageCount}</span>
+                  <button className="rounded border border-border-lite px-2 py-1 disabled:opacity-40" disabled={page >= pageCount - 1} onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}>Next</button>
+                </div>
+              </div>
+            )}
           </div>
         </>
       )}

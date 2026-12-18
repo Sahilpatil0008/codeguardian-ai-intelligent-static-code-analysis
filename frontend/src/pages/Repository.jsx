@@ -10,6 +10,7 @@ import { LanguageBreakdown } from '../components/repository/LanguageBreakdown.js
 import { RiskyFilesTable } from '../components/repository/RiskyFilesTable.jsx'
 import { SecurityExtras } from '../components/repository/SecurityExtras.jsx'
 import { CompareDialog } from '../components/repository/CompareDialog.jsx'
+import { RecentRepoScans } from '../components/repository/RecentRepoScans.jsx'
 import { QualityGateBanner } from '../components/overview/QualityGateBanner.jsx'
 import { RatingCard } from '../components/overview/RatingCard.jsx'
 import {
@@ -67,16 +68,16 @@ export default function Repository() {
           ) : scanError ? (
             <ScanError error={scanError} onRetry={runRepoScan} />
           ) : (
-            <div className="panel">
-              <div className="empty">
-                <h3>Repository security scan</h3>
-                <p>
-                  Paste any public GitHub URL on the left — CodeGuardian analyzes up to 40
-                  source files (Python, JavaScript, C) and ranks them by risk, with per-file
-                  AI explanations and fixes.
-                </p>
-              </div>
-            </div>
+            <RecentRepoScans
+              onOpen={(r) => {
+                if (r.stored_id != null) { navigate(`/repository/${r.stored_id}`); return }
+                // fills the URL field rather than auto-scanning: runRepoScan()
+                // reads repoUrl from its own closure, which would still be
+                // stale the instant after this setRepoUrl() call - same
+                // pattern the "try: ..." chips already use.
+                setRepoUrl(r.url)
+              }}
+            />
           )}
         </section>
       </div>

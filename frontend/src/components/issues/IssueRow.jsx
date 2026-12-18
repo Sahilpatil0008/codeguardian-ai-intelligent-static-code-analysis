@@ -1,7 +1,7 @@
 import React from 'react'
 import { CheckCircle2 } from 'lucide-react'
 import { cn } from '../ui/cn.js'
-import { SeverityBadge } from '../ui/Badge.jsx'
+import { SeverityDot } from '../ui/SeverityDot.jsx'
 
 /**
  * One issue row: severity icon, title, rule id, CWE chip, file:line,
@@ -22,8 +22,8 @@ export function IssueRow({ issue, active, onSelect }) {
         fixed && 'opacity-60'
       )}
     >
-      <span className="mt-0.5 shrink-0">
-        {fixed ? <CheckCircle2 className="size-4 text-ok" aria-label="Fixed this session" /> : <SeverityBadge severity={issue.severity} type={issue.type} compact />}
+      <span className="mt-1.5 shrink-0">
+        {fixed ? <CheckCircle2 className="size-4 text-ok" aria-label="Fixed this session" /> : <SeverityDot severity={issue.severity} />}
       </span>
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate text-sm', fixed ? 'text-muted line-through' : 'text-text')}>{issue.title}</span>

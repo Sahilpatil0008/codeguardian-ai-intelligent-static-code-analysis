@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { fetchRepoFile } from '../api.js'
 import Editor from './Editor.jsx'
 import { Drawer } from './ui/Drawer.jsx'
+import { Tooltip } from './ui/Tooltip.jsx'
 import { IssueDetailPane } from './issues/IssueDetailPane.jsx'
 
 /* ------------------------------------------------------------------ */
@@ -271,6 +272,9 @@ export function RepoExplorer({ repo }) {
                 <span className="rex-vactions">
                   <button className="act-btn" onClick={copy} disabled={!content}>{copied ? '✓ Copied' : '⧉ Copy'}</button>
                   <button className="act-btn" onClick={download} disabled={!content}>⬇ Download</button>
+                  <Tooltip content="Repository-wide Generate Fix / Apply / Reject needs the verified-patch pipeline wired to repo files - planned for the repository engine phase, not yet built.">
+                    <button className="act-btn" disabled>⚡ Generate Fix</button>
+                  </Tooltip>
                 </span>
               </div>
 

@@ -4,11 +4,14 @@ import { PageHeader } from '../shell/PageHeader.jsx'
 import { EmptyState } from '../components/ui/EmptyState.jsx'
 import { Skeleton } from '../components/ui/Skeleton.jsx'
 import { Select } from '../components/ui/Select.jsx'
+import { Checkbox } from '../components/ui/Checkbox.jsx'
 import { SeverityBadge } from '../components/ui/Badge.jsx'
-import { Table, THead, TRow, TH, TD } from '../components/ui/Table.jsx'
+import { DataTable } from '../components/ui/DataTable.jsx'
 import { fetchRules } from '../api.js'
+import { useSettings } from '../state/useSettings.js'
 
 const ALL = { value: '', label: 'All' }
+const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 }
 
 /** Searchable rule registry - every row comes from GET /api/rules, generated live from the rule files. */
 export default function Rules() {
@@ -18,6 +21,8 @@ export default function Rules() {
   const [language, setLanguage] = useState('')
   const [category, setCategory] = useState('')
   const [severity, setSeverity] = useState('')
+  const { settings, update } = useSettings()
+  const disabled = new Set(settings.disabledRuleIds || [])
 
   useEffect(() => {
     fetchRules().then(setRules).catch((e) => setError(e.message))
@@ -45,6 +50,34 @@ export default function Rules() {
 
   const distinctIds = new Set(rules.map((r) => r.id)).size
 
+  const toggleEnabled = (ruleId) => {
+    const next = new Set(settings.disabledRuleIds || [])
+    if (next.has(ruleId)) next.delete(ruleId); else next.add(ruleId)
+    update({ disabledRuleIds: [...next] })
+  }
+
+  const columns = [
+    {
+      key: 'enabled', label: 'Enabled', width: 70,
+      render: (r) => (
+        <Checkbox
+          checked={!disabled.has(r.id)}
+          onChange={() => toggleEnabled(r.id)}
+          aria-label={disabled.has(r.id) ? `Enable ${r.id}` : `Disable ${r.id}`}
+        />
+      ),
+    },
+    { key: 'id', label: 'ID', sortable: true, mono: true, accent: true },
+    { key: 'language', label: 'Language', sortable: true },
+    { key: 'category', label: 'Category', sortable: true, render: (r) => <span className="capitalize">{r.category}</span> },
+    {
+      key: 'severity', label: 'Severity', sortable: true,
+      sortValue: (r) => SEV_RANK[r.severity] || 0,
+      render: (r) => <SeverityBadge severity={r.severity} compact={false} />,
+    },
+    { key: 'cwe', label: 'CWE', mono: true, render: (r) => r.cwe || '—' },
+  ]
+
   return (
     <div>
       <PageHeader
@@ -64,26 +97,22 @@ export default function Rules() {
         <Select label="Language" value={language} onChange={(e) => setLanguage(e.target.value)} options={[ALL, ...options.languages.map((v) => ({ value: v, label: v }))]} />
         <Select label="Category" value={category} onChange={(e) => setCategory(e.target.value)} options={[ALL, ...options.categories.map((v) => ({ value: v, label: v }))]} />
         <Select label="Severity" value={severity} onChange={(e) => setSeverity(e.target.value)} options={[ALL, ...options.severities.map((v) => ({ value: v, label: v }))]} />
+        {disabled.size > 0 && (
+          <span className="text-xs text-dim">
+            {disabled.size} rule(s) disabled in this browser - their findings are hidden from Issues/Overview lists, not from the engine.
+          </span>
+        )}
       </div>
 
       <div className="overflow-hidden rounded-lg border border-border bg-panel">
-        <Table>
-          <THead>
-            <TRow><TH>ID</TH><TH>Language</TH><TH>Category</TH><TH>Severity</TH><TH>CWE</TH></TRow>
-          </THead>
-          <tbody>
-            {filtered.map((r, i) => (
-              <TRow key={`${r.id}-${r.severity}-${r.cwe}-${i}`}>
-                <TD className="font-mono text-accent">{r.id}</TD>
-                <TD>{r.language}</TD>
-                <TD className="capitalize">{r.category}</TD>
-                <TD><SeverityBadge severity={r.severity} compact={false} /></TD>
-                <TD className="font-mono text-dim">{r.cwe || '—'}</TD>
-              </TRow>
-            ))}
-          </tbody>
-        </Table>
-        {filtered.length === 0 && <p className="p-4 text-sm text-muted">No rules match these filters.</p>}
+        <DataTable
+          columns={columns}
+          rows={filtered}
+          rowKey={(r, i) => `${r.id}-${r.severity}-${r.cwe}-${i}`}
+          defaultSort={{ key: 'id', dir: 'asc' }}
+          pageSize={25}
+          emptyTitle="No rules match these filters"
+        />
       </div>
     </div>
   )

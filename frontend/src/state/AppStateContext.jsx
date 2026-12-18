@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { analyzeCode, fetchSamples, scanRepositoryStream, cancelRepositoryScan, detectLang, fixAll, normalizeError } from '../api.js'
 import { useSettings } from './useSettings.js'
+import { addRecentRepo } from '../lib/recentRepos.js'
 
 /**
  * Single source of truth for the editor/analysis/repository-scan state that
@@ -72,6 +73,10 @@ export function AppStateProvider({ children }) {
         const seen = new Set(prev.files.map((f) => f.file))
         const merged = [...prev.files, ...r.files.filter((f) => !seen.has(f.file))]
         return { ...r, files: merged, files_scanned: merged.length }
+      })
+      addRecentRepo({
+        url: repoUrl.trim(), repo: r.repository, stored_id: r.stored_id,
+        risk_level: r.risk_level, files_scanned: r.files_scanned,
       })
     } catch (e) {
       setScanError({ message: normalizeError(e), errorType: e.errorType, hint: e.hint, retryable: e.retryable })
