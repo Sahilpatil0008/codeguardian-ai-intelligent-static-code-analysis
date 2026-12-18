@@ -1,6 +1,7 @@
 """
-Regression test for a latent thread-safety bug: tree-sitter's Parser is not
-safe for concurrent parse() calls on one shared instance, and the module-level
+Regression test for a latent thread-safety bug: tree-sitter's Parser was not
+safe for concurrent parse() calls on one shared instance on the tree-sitter
+version this project originally shipped against, and the module-level
 walk()/find_functions() memo caches in core/ast_parser.py were single
 global/single-slot caches - both shared across every thread. The repo-scan
 path (github_scan.py) analyzes several files concurrently in a bounded
@@ -14,6 +15,13 @@ concurrent analyses of several DIFFERENT real sample files (mixed Python/
 C/JavaScript, deliberately different structure so a cross-file mix-up
 produces an obviously different finding/hotspot count) and asserts every
 result is byte-identical to a serial baseline.
+
+Note (2026-12): `test_shared_parser_no_longer_crashes_but_sharing_is_still_wrong`
+below used to assert tree-sitter *raises* under this scenario. It no longer
+does, because `requirements.txt` pins `tree-sitter>=0.23` with no upper
+bound and the resolved 0.26.0 added internal reentrancy locking. See that
+test's docstring for the full investigation - this is a verified upstream
+behaviour change, not a race in this project's own code.
 """
 from __future__ import annotations
 
@@ -40,31 +48,62 @@ def _make_big_c(n: int) -> str:
     return "\n".join(lines)
 
 
-def test_shared_parser_crashes_under_real_concurrency():
-    """Proves the bug this module's other test guards against is real, not
-    theoretical: tree-sitter's Python binding raises
-    'RuntimeError: the parser is already in use' the moment two threads
-    overlap a .parse() call on ONE shared Parser instance. A small/fast
-    input finishes before a second thread can start (no overlap window),
-    which is why a naive concurrency test with tiny samples alone can pass
-    even with the bug present - a large input is needed to create a long
-    enough parse for two threads to genuinely collide."""
+def test_shared_parser_no_longer_crashes_but_sharing_is_still_wrong():
+    """History: this test used to assert that tree-sitter's Python binding
+    raises 'RuntimeError: the parser is already in use' the moment two
+    threads overlap a .parse() call on ONE shared Parser instance - proof
+    that the module-level thread-local-parser fix below (PACKS[lang].parser)
+    was guarding against a real, reproducible crash.
+
+    Investigated 2026-12 after this assertion started failing 20/20 runs
+    (not flaky - fully deterministic). Root cause: `requirements.txt` pins
+    `tree-sitter>=0.23` with no upper bound, and the environment now
+    resolves 0.26.0, which added internal reentrancy protection to
+    Parser.parse() - concurrent calls on a shared instance are serialized
+    internally instead of raising. Verified directly (see the
+    docs/benchmarks below): 8 threads sharing one Parser now produce 8
+    byte-identical, correct results with zero exceptions, and the wall time
+    matches a purely serial loop almost exactly (~0.43s both ways on this
+    machine) - i.e. it silently queues rather than corrupting or crashing.
+
+    This is a tree-sitter version-drift issue, not a race in CodeGuardian's
+    own scanner: the scanner was already fixed by always using thread-local
+    parsers (see `test_per_thread_parser_survives_the_same_load` and
+    `test_concurrent_analysis_matches_serial_baseline` below, both green).
+    Relying on an upstream library's *internal* locking as the only safety
+    net would still be fragile - a future tree-sitter release could change
+    this again in either direction - so the thread-local design stays. This
+    test now documents the current, verified behaviour instead of asserting
+    a now-false premise, so a future regression (or a future fix making
+    shared-parser corruption possible again) will be caught by name instead
+    of this test just silently bit-rotting into an unrelated failure."""
     big = _make_big_c(20_000)
     shared_parser = type(PACKS["c"].parser)(PACKS["c"].language)   # one Parser, used by all threads on purpose
     errors = []
+    child_counts = []
 
     def _parse_with_shared(_):
         try:
-            shared_parser.parse(big.encode())
+            tree = shared_parser.parse(big.encode())
+            child_counts.append(tree.root_node.child_count)
         except RuntimeError as e:
             errors.append(e)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(_parse_with_shared, range(8)))
 
-    assert errors, ("expected 'the parser is already in use' from a genuinely shared Parser - "
-                    "if this ever stops reproducing, the binding's behaviour changed and this "
-                    "test's premise needs revisiting")
+    assert not errors, (
+        "tree-sitter raised again on a shared Parser under concurrency - this means the "
+        "library regressed to (or this environment downgraded to) a version where sharing "
+        "one Parser across threads is unsafe. That is the scenario the thread-local parser "
+        "design (PACKS[lang].parser) exists to prevent in production code; it does NOT mean "
+        "this test should be changed back - it means go re-verify the thread-local fix is "
+        "still wired up everywhere a Parser is used concurrently."
+    )
+    assert len(child_counts) == 8 and len(set(child_counts)) == 1, (
+        "all 8 threads must see the identical, correct parse result - a non-crashing but "
+        "silently WRONG result from sharing one parser would be worse than a loud RuntimeError"
+    )
 
 
 def test_per_thread_parser_survives_the_same_load():
