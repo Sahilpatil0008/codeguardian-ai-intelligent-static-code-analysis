@@ -27,7 +27,7 @@ export function RatingBadge({ rating, size = 'md', title, className }) {
       aria-label={title || `Rating ${r}`}
       title={title || `Rating ${r}`}
       className={cn(
-        'inline-flex items-center justify-center rounded-full border font-bold tabular-nums shrink-0',
+        'inline-flex items-center justify-center rounded-full border-[1.5px] font-bold tabular-nums shrink-0',
         COLOR[r] ?? COLOR.E,
         SIZE[size] ?? SIZE.md,
         className

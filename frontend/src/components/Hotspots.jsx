@@ -27,7 +27,7 @@ export default function Hotspots({ hotspots, onJump }) {
             <td>
               <div className="prob-cell">
                 <div className="prob-track">
-                  <i style={{ width: `${h.probability * 100}%`, background: RISK_COLOR[h.ml_risk] || 'var(--indigo)' }} />
+                  <i style={{ width: `${h.probability * 100}%`, background: RISK_COLOR[h.ml_risk] || 'var(--low)' }} />
                 </div>
                 <b style={{ color: RISK_COLOR[h.ml_risk] }}>{Math.round(h.probability * 100)}%</b>
               </div>

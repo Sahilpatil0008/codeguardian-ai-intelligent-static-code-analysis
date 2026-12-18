@@ -66,10 +66,45 @@ export function computeMaintainabilityRating(qualityScore) {
   return 'E'
 }
 
+/** Bug risk rating: bands over the XGBoost bug_probability (0..1). Null
+ * (file does not parse, Phase 1) has no rating - caller must handle that
+ * before calling this, never pass null/NaN here. */
+export function computeBugRiskRating(bugProbability) {
+  if (typeof bugProbability !== 'number' || Number.isNaN(bugProbability)) return null
+  if (bugProbability < 0.2) return 'A'
+  if (bugProbability < 0.4) return 'B'
+  if (bugProbability < 0.6) return 'C'
+  if (bugProbability < 0.8) return 'D'
+  return 'E'
+}
+
+/** Hotspots-reviewed %: findings with at least one recorded fix attempt
+ * this session (generated, applied or rejected) out of total findings -
+ * real session data, never invented. Returns null with no findings at all
+ * (nothing to review, not "0% reviewed"). */
+export function computeHotspotsReviewedPct(findings = [], fixAttempts = []) {
+  if (!findings.length) return null
+  const reviewed = new Set(fixAttempts.map((a) => `${a.rule_id}:${a.line}`))
+  const n = findings.filter((f) => reviewed.has(`${f.rule_id}:${f.line}`)).length
+  return Math.round((n / findings.length) * 100)
+}
+
+/** Higher reviewed % -> better rating (A = fully reviewed), same bands SonarQube uses. */
+export function computeHotspotsReviewedRating(pct) {
+  if (typeof pct !== 'number' || Number.isNaN(pct)) return null
+  if (pct >= 90) return 'A'
+  if (pct >= 70) return 'B'
+  if (pct >= 50) return 'C'
+  if (pct >= 20) return 'D'
+  return 'E'
+}
+
 export const RATING_EXPLANATIONS = {
   security: 'Highest severity among security findings: none → A, low → B, medium → C, high → D, critical → E.',
   reliability: 'Highest severity among bug findings: none → A, low → B, medium → C, high → D, critical → E.',
   maintainability: 'From the quality score out of 100: ≥90 → A, ≥80 → B, ≥70 → C, ≥50 → D, else → E.',
+  bugRisk: 'From the ML defect probability: <20% → A, <40% → B, <60% → C, <80% → D, else → E. Signal, not proof of a bug.',
+  hotspotsReviewed: '% of findings with a recorded fix attempt (generated, applied or rejected) this session: ≥90% → A, ≥70% → B, ≥50% → C, ≥20% → D, else → E.',
 }
 
 function ratingAtLeast(rating, floor) {

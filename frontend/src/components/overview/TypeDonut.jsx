@@ -5,7 +5,7 @@ import { Card, CardHeader, CardBody } from '../ui/Card.jsx'
 const TYPES = [
   { key: 'security', label: 'Security', color: 'var(--app-critical)' },
   { key: 'bug', label: 'Bug', color: 'var(--app-accent)' },
-  { key: 'quality', label: 'Quality', color: 'var(--app-accent-2)' },
+  { key: 'quality', label: 'Quality', color: 'var(--app-info)' },
 ]
 
 /** Donut of real findings grouped by their `type` field (security/bug/quality). */

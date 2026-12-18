@@ -63,21 +63,21 @@ export default class ErrorBoundary extends React.Component {
     }
 
     return (
-      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#070b16', fontFamily: 'system-ui, sans-serif' }}>
-        <div style={{ maxWidth: 460, padding: 32, border: '1px solid #2a3a5c', borderRadius: 14, background: '#0d1526', color: '#e6edf7' }}>
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--app-bg)', fontFamily: 'var(--app-font-sans)' }}>
+        <div style={{ maxWidth: 460, padding: 32, border: '1px solid var(--app-border)', borderRadius: 10, background: 'var(--app-panel)', color: 'var(--app-text)' }}>
           <div style={{ fontSize: 28, marginBottom: 10 }}>⚠️</div>
           <h2 style={{ margin: '0 0 6px', fontSize: 17 }}>CodeGuardian encountered an unexpected error</h2>
-          <p style={{ color: '#8b9bb8', fontSize: 13, margin: '0 0 12px' }}>The analysis data is safe — this is a display issue only.</p>
-          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 11.5, color: '#fda4af', background: '#190b10', border: '1px solid rgba(244,63,94,.3)', borderRadius: 8, padding: 10 }}>
+          <p style={{ color: 'var(--app-muted)', fontSize: 13, margin: '0 0 12px' }}>The analysis data is safe — this is a display issue only.</p>
+          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 11.5, color: 'var(--app-critical)', background: 'var(--app-raised)', border: '1px solid var(--app-border-lite)', borderRadius: 8, padding: 10 }}>
             {message}
           </pre>
           <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
             <button onClick={retry}
-                    style={{ flex: 1, padding: '9px 0', border: 0, borderRadius: 8, background: 'linear-gradient(135deg,#6366f1,#22d3ee)', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+                    style={{ flex: 1, padding: '9px 0', border: 0, borderRadius: 4, background: 'var(--app-text)', color: 'var(--app-bg)', fontWeight: 700, cursor: 'pointer', fontFamily: 'var(--app-font-mono)', textTransform: 'uppercase', fontSize: 11.5, letterSpacing: '0.8px' }}>
               Retry
             </button>
             <button onClick={() => { try { localStorage.clear() } catch { /* storage may be unavailable (e.g. private browsing) */ } ; location.href = '/' }}
-                    style={{ flex: 1, padding: '9px 0', borderRadius: 8, background: '#101a30', border: '1px solid #223052', color: '#c7d3e8', fontWeight: 600, cursor: 'pointer' }}>
+                    style={{ flex: 1, padding: '9px 0', borderRadius: 4, background: 'transparent', border: '1px solid var(--app-border-lite)', color: 'var(--app-text)', fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--app-font-mono)', textTransform: 'uppercase', fontSize: 11.5, letterSpacing: '0.8px' }}>
               Return to Analysis
             </button>
           </div>

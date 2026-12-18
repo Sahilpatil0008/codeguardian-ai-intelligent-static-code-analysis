@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /*
- * CodeGuardian design tokens.
+ * CodeGuardian design tokens (v2 redesign - docs/SPEC_UI_V2.md).
  *
  * `--app-*` variables are the runtime-swappable source of truth: dark is the
  * default (`:root`), light overrides it (`:root[data-theme="light"]`), and
@@ -10,40 +10,46 @@
  * tokens so utilities like `bg-bg`, `text-muted`, `border-border` resolve to
  * the current theme at runtime instead of being baked in at build time.
  *
- * Hue values (violet accent, teal secondary, severity colors) come straight
- * from the pre-existing dark theme in styles.css so the redesign doesn't
- * introduce a second, inconsistent palette.
+ * Neutral graphite surfaces, teal accent reserved for interactive elements
+ * only (active tab, links, focus ring, logo). No brand-colored gradients
+ * anywhere in the UI chrome, no glow - only area-chart fills ever use one.
  */
 
 :root {
-  --app-bg: #070b16;
-  --app-bg-soft: #0a1120;
-  --app-panel: #0d1526;
-  --app-panel-2: #101a30;
-  --app-border: #1b2742;
-  --app-border-lite: #223052;
-  --app-text: #e6edf7;
-  --app-muted: #8b9bb8;
-  --app-dim: #5d6f92;
+  --app-bg: #0e0f11;
+  --app-rail: #0b0c0e;
+  --app-panel: #16181b;
+  --app-raised: #1e2124;
+  --app-bg-soft: var(--app-panel);
+  --app-panel-2: var(--app-raised);
+  --app-hairline: rgba(236, 238, 240, 0.085);
+  --app-border: var(--app-hairline);
+  --app-border-lite: rgba(236, 238, 240, 0.14);
+  --app-text: #eceef0;
+  --app-muted: #8a9099;
+  --app-dim: #63686f;
 
-  --app-overlay: rgba(2, 6, 16, 0.6);
-  --app-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  --app-overlay: rgba(4, 5, 6, 0.6);
+  --app-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px -8px rgba(0, 0, 0, 0.45);
 
   color-scheme: dark;
 }
 
 :root[data-theme="light"] {
-  --app-bg: #f4f6fb;
-  --app-bg-soft: #ffffff;
+  --app-bg: #f3f4f6;
+  --app-rail: #eaebee;
   --app-panel: #ffffff;
-  --app-panel-2: #eef1f8;
-  --app-border: #dde3f0;
-  --app-border-lite: #c8d1e6;
-  --app-text: #101828;
-  --app-muted: #4b5a78;
-  --app-dim: #6b7a99;
+  --app-raised: #edeef1;
+  --app-bg-soft: var(--app-panel);
+  --app-panel-2: var(--app-raised);
+  --app-hairline: rgba(15, 17, 21, 0.09);
+  --app-border: var(--app-hairline);
+  --app-border-lite: rgba(15, 17, 21, 0.14);
+  --app-text: #0f1115;
+  --app-muted: #5b6270;
+  --app-dim: #7a818c;
 
-  --app-overlay: rgba(16, 24, 40, 0.35);
+  --app-overlay: rgba(15, 17, 21, 0.35);
   --app-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px -8px rgba(16, 24, 40, 0.12);
 
   color-scheme: light;
@@ -51,57 +57,100 @@
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]):not([data-theme="light"]) {
-    --app-bg: #f4f6fb;
-    --app-bg-soft: #ffffff;
+    --app-bg: #f3f4f6;
+    --app-rail: #eaebee;
     --app-panel: #ffffff;
-    --app-panel-2: #eef1f8;
-    --app-border: #dde3f0;
-    --app-border-lite: #c8d1e6;
-    --app-text: #101828;
-    --app-muted: #4b5a78;
-    --app-dim: #6b7a99;
-    --app-overlay: rgba(16, 24, 40, 0.35);
+    --app-raised: #edeef1;
+    --app-bg-soft: var(--app-panel);
+    --app-panel-2: var(--app-raised);
+    --app-hairline: rgba(15, 17, 21, 0.09);
+    --app-border: var(--app-hairline);
+    --app-border-lite: rgba(15, 17, 21, 0.14);
+    --app-text: #0f1115;
+    --app-muted: #5b6270;
+    --app-dim: #7a818c;
+    --app-overlay: rgba(15, 17, 21, 0.35);
     --app-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px -8px rgba(16, 24, 40, 0.12);
     color-scheme: light;
   }
 }
 
 :root {
-  /* accent: violet primary, teal secondary - same in both themes */
-  --app-accent: #6366f1;
-  --app-accent-2: #22d3ee;
-  --app-gradient: linear-gradient(135deg, #6366f1 0%, #22d3ee 100%);
+  /* accent: teal, interactive elements only (active tab, links, focus ring, logo) */
+  --app-accent: #25b5c8;
+  --app-accent-contrast: #04171a;
 
-  /* severity - fixed hues, tuned per-theme only for contrast if ever needed */
-  --app-critical: #f43f5e;
-  --app-high: #fb923c;
-  --app-medium: #facc15;
-  --app-low: #38bdf8;
-  --app-info: #94a3b8;
-  --app-ok: #34d399;
+  /* severity - fixed hues per theme for contrast, semantic use only */
+  --app-critical: #f0495a;
+  --app-high: #f28a3a;
+  --app-medium: #e8b93a;
+  --app-low: #5b9bff;
+  --app-info: #8a9099;
+  --app-ok: #2fbf71;
 
-  /* A-E ratings: green -> lime -> yellow -> orange -> red */
-  --app-rating-a: #22c55e;
-  --app-rating-b: #84cc16;
-  --app-rating-c: #eab308;
-  --app-rating-d: #f97316;
-  --app-rating-e: #ef4444;
+  /* A-E ratings: reuse the severity hues so the two scales read consistently */
+  --app-rating-a: var(--app-ok);
+  --app-rating-b: #9bc53d;
+  --app-rating-c: var(--app-medium);
+  --app-rating-d: var(--app-high);
+  --app-rating-e: var(--app-critical);
 
-  --app-radius-sm: 8px;
-  --app-radius-md: 12px;
-  --app-radius-lg: 16px;
+  --app-radius-control: 6px;
+  --app-radius-panel: 10px;
+  --app-radius-btn: 4px;
+  --app-radius-sm: 6px;
+  --app-radius-md: 8px;
+  --app-radius-lg: 10px;
 
-  --app-font-sans: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+  --app-rail-w: 56px;
+  --app-topbar-h: 48px;
+  --app-tabbar-h: 40px;
+  --app-statusbar-h: 26px;
+
+  --app-font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
   --app-font-mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+:root[data-theme="light"] {
+  --app-accent: #0a7c8c;
+  --app-accent-contrast: #ffffff;
+  --app-critical: #d8323f;
+  --app-high: #e0701c;
+  --app-medium: #c9970f;
+  --app-low: #2f7ce0;
+  --app-info: #5b6270;
+  --app-ok: #1e9e5a;
+  --app-rating-a: var(--app-ok);
+  --app-rating-b: #6b9a1e;
+  --app-rating-c: var(--app-medium);
+  --app-rating-d: var(--app-high);
+  --app-rating-e: var(--app-critical);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]):not([data-theme="light"]) {
+    --app-accent: #0a7c8c;
+    --app-accent-contrast: #ffffff;
+    --app-critical: #d8323f;
+    --app-high: #e0701c;
+    --app-medium: #c9970f;
+    --app-low: #2f7ce0;
+    --app-info: #5b6270;
+    --app-ok: #1e9e5a;
+    --app-rating-a: var(--app-ok);
+    --app-rating-b: #6b9a1e;
+    --app-rating-c: var(--app-medium);
+    --app-rating-d: var(--app-high);
+    --app-rating-e: var(--app-critical);
+  }
+}
+
 /*
- * Legacy bridge: styles.css (pre-redesign, ~1000 lines) reads these exact
- * variable names and has no light-theme override of its own. Re-pointing
- * them at the new --app-* tokens means every not-yet-migrated panel (editor
- * chrome, score grid, AI summary, quality bars, ...) follows the theme
- * toggle too, instead of being stuck dark until each screen's own redesign
- * phase. Delete this block once no file references the old names anymore.
+ * Legacy bridge: styles.css (pre-redesign) reads these exact variable names
+ * and has no light-theme override of its own. Re-pointing them at the new
+ * --app-* tokens means every not-yet-migrated panel follows the theme
+ * toggle and the new palette too, instead of being stuck on the old
+ * brand-color values until each screen gets a dedicated pass.
  */
 :root {
   --bg: var(--app-bg);
@@ -113,21 +162,25 @@
   --text: var(--app-text);
   --muted: var(--app-muted);
   --dim: var(--app-dim);
-  --indigo: var(--app-accent);
-  --cyan: var(--app-accent-2);
-  --grad: var(--app-gradient);
+  --cyan: var(--app-accent);
   --critical: var(--app-critical);
   --high: var(--app-high);
   --medium: var(--app-medium);
   --low: var(--app-low);
   --ok: var(--app-ok);
+  /* non-color legacy tokens still read by styles.css transitions/shadows */
+  --lift: var(--app-shadow);
+  --lift-hi: var(--app-shadow);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @theme {
   --color-bg: var(--app-bg);
   --color-bg-soft: var(--app-bg-soft);
+  --color-rail: var(--app-rail);
   --color-panel: var(--app-panel);
   --color-panel-2: var(--app-panel-2);
+  --color-raised: var(--app-raised);
   --color-border: var(--app-border);
   --color-border-lite: var(--app-border-lite);
   --color-text: var(--app-text);
@@ -135,7 +188,6 @@
   --color-dim: var(--app-dim);
 
   --color-accent: var(--app-accent);
-  --color-accent-2: var(--app-accent-2);
 
   --color-critical: var(--app-critical);
   --color-high: var(--app-high);
@@ -153,6 +205,9 @@
   --radius-sm: var(--app-radius-sm);
   --radius-md: var(--app-radius-md);
   --radius-lg: var(--app-radius-lg);
+  --radius-btn: var(--app-radius-btn);
+  --radius-control: var(--app-radius-control);
+  --radius-panel: var(--app-radius-panel);
 
   --font-sans: var(--app-font-sans);
   --font-mono: var(--app-font-mono);
@@ -174,6 +229,9 @@
     outline: 2px solid var(--app-accent);
     outline-offset: 2px;
   }
+  .tabular-nums, .mono, code, pre {
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -183,18 +241,4 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-}
-
-/*
- * styles.css's `.empty h3` gradient-text effect (#eef1ff -> #cfe3f2) was
- * written for the original dark-only app and reads near-invisible on a
- * light background - a real WCAG contrast failure the light theme itself
- * exposed, not something wrong with the light theme's own tokens. This file
- * is unlayered so it reliably wins over that legacy-styles-layer rule.
- */
-:root[data-theme="light"] .empty h3 {
-  background: linear-gradient(90deg, #1e293b, #334155);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }

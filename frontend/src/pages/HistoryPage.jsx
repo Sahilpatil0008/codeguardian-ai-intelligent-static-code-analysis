@@ -29,7 +29,7 @@ function TrendChart({ items }) {
         <Tooltip contentStyle={{ background: 'var(--app-panel-2)', border: '1px solid var(--app-border-lite)', borderRadius: 8, fontSize: 12 }} />
         <Legend wrapperStyle={{ fontSize: 11 }} />
         <Line type="monotone" dataKey="security" stroke="var(--app-accent)" dot={false} isAnimationActive={false} />
-        <Line type="monotone" dataKey="quality" stroke="var(--app-accent-2)" dot={false} isAnimationActive={false} />
+        <Line type="monotone" dataKey="quality" stroke="var(--app-info)" dot={false} isAnimationActive={false} />
         <Line type="monotone" dataKey="overall" stroke="var(--app-medium)" dot={false} isAnimationActive={false} />
       </LineChart>
     </ResponsiveContainer>

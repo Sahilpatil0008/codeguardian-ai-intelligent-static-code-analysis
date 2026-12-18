@@ -86,16 +86,16 @@ export default function Editor({
       base: 'vs-dark', inherit: true,
       rules: [
         { token: 'comment', foreground: '5c6b85', fontStyle: 'italic' },
-        { token: 'keyword', foreground: '8b93f8' },
+        { token: 'keyword', foreground: '25b5c8' },
         { token: 'string', foreground: '7cc5e8' },
         { token: 'number', foreground: 'e9c96b' },
       ],
       colors: {
         'editor.background': '#0a0d18',
         'editorLineNumber.foreground': '#3c4761',
-        'editorLineNumber.activeForeground': '#8b93f8',
+        'editorLineNumber.activeForeground': '#25b5c8',
         'editor.lineHighlightBackground': '#12172788',
-        'editorCursor.foreground': '#7cc5e8',
+        'editorCursor.foreground': '#25b5c8',
         'editorIndentGuide.background1': '#1a2334',
       },
     })
@@ -103,16 +103,16 @@ export default function Editor({
       base: 'vs', inherit: true,
       rules: [
         { token: 'comment', foreground: '8a94a6', fontStyle: 'italic' },
-        { token: 'keyword', foreground: '6366f1' },
+        { token: 'keyword', foreground: '0a7c8c' },
         { token: 'string', foreground: '0f766e' },
         { token: 'number', foreground: 'b45309' },
       ],
       colors: {
         'editor.background': '#ffffff',
         'editorLineNumber.foreground': '#b6bfd1',
-        'editorLineNumber.activeForeground': '#6366f1',
+        'editorLineNumber.activeForeground': '#0a7c8c',
         'editor.lineHighlightBackground': '#f4f6fb',
-        'editorCursor.foreground': '#6366f1',
+        'editorCursor.foreground': '#0a7c8c',
         'editorIndentGuide.background1': '#eef1f8',
       },
     })

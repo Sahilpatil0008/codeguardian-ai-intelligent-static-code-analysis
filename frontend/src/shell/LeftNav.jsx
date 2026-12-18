@@ -1,75 +1,54 @@
 import React from 'react'
 import { NavLink } from 'react-router-dom'
-import {
-  LayoutDashboard, ShieldCheck, ListChecks, Flame, Gauge,
-  GitFork, History, BookOpen, BrainCircuit, Settings, ChevronsLeft, ChevronsRight,
-} from 'lucide-react'
+import { LayoutDashboard, ShieldCheck, GitFork, Flame, History, Settings, ShieldHalf } from 'lucide-react'
 import { cn } from '../components/ui/cn.js'
-import { useAppState } from '../state/AppStateContext.jsx'
+import { Tooltip } from '../components/ui/Tooltip.jsx'
 
-// "Run Code" lives inline under the editor on Analyze now (not a separate
-// page) - Program Input and the running program belong next to the code.
+/**
+ * 56px icon-only rail (SPEC_UI_V2): logo + top-level sections. Per-project
+ * views (Issues, Measures, Rules, ...) live in the 40px tab bar instead -
+ * this rail never expands and never carries text labels.
+ */
 const ITEMS = [
   { to: '/', icon: LayoutDashboard, label: 'Overview', end: true },
-  { to: '/analyze', icon: ShieldCheck, label: 'Analyze' },
-  { to: '/issues', icon: ListChecks, label: 'Issues', count: (s) => s.report?.summary?.counts?.total },
-  { to: '/hotspots', icon: Flame, label: 'Hotspots', count: (s) => s.report?.hotspots?.length },
-  { to: '/quality', icon: Gauge, label: 'Code Quality' },
-  { to: '/repository', icon: GitFork, label: 'Repository' },
+  { to: '/analyze', icon: ShieldCheck, label: 'Code' },
+  { to: '/repository', icon: GitFork, label: 'Repositories' },
+  { to: '/hotspots', icon: Flame, label: 'Security' },
   { to: '/history', icon: History, label: 'History' },
-  { to: '/rules', icon: BookOpen, label: 'Rules' },
-  { to: '/models', icon: BrainCircuit, label: 'Models' },
   { to: '/settings', icon: Settings, label: 'Settings' },
 ]
 
-export function LeftNav({ open, onToggle }) {
-  const state = useAppState()
+export function LeftNav() {
   return (
-    <nav
-      aria-label="Primary"
-      className={cn(
-        'flex shrink-0 flex-col border-r border-border bg-bg-soft transition-[width] motion-reduce:transition-none',
-        open ? 'w-56' : 'w-14'
-      )}
-    >
-      <ul className="flex-1 space-y-0.5 overflow-y-auto p-2">
+    <nav aria-label="Primary" className="flex w-[56px] shrink-0 flex-col items-center border-r border-border bg-rail py-2">
+      <NavLink to="/" aria-label="CodeGuardian AI home" className="mb-2 flex size-9 items-center justify-center rounded-md text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        <ShieldHalf className="size-5" aria-hidden="true" />
+      </NavLink>
+      <ul className="flex flex-1 flex-col items-center gap-1">
         {ITEMS.map((item) => {
           const Icon = item.icon
-          const { to, label, end, count } = item
-          const n = count?.(state)
           return (
-            <li key={to}>
-              <NavLink
-                to={to}
-                end={end}
-                title={open ? undefined : label}
-                className={({ isActive }) =>
-                  cn(
-                    'flex items-center gap-3 rounded-md px-2.5 py-2 text-sm font-medium transition-colors',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                    isActive ? 'bg-accent/10 text-accent' : 'text-muted hover:bg-panel-2 hover:text-text'
-                  )
-                }
-              >
-                <Icon className="size-4 shrink-0" aria-hidden="true" />
-                {open && <span className="truncate">{label}</span>}
-                {open && !!n && (
-                  <span className="ml-auto rounded-full bg-panel-2 px-1.5 py-0.5 text-[10px] tabular-nums text-muted">
-                    {n}
-                  </span>
-                )}
-              </NavLink>
+            <li key={item.to}>
+              <Tooltip content={item.label} side="right">
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  aria-label={item.label}
+                  className={({ isActive }) =>
+                    cn(
+                      'flex size-9 items-center justify-center rounded-md transition-colors',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                      isActive ? 'bg-accent/10 text-accent' : 'text-muted hover:bg-panel-2 hover:text-text'
+                    )
+                  }
+                >
+                  <Icon className="size-4.5" aria-hidden="true" />
+                </NavLink>
+              </Tooltip>
             </li>
           )
         })}
       </ul>
-      <button
-        onClick={onToggle}
-        aria-label={open ? 'Collapse navigation' : 'Expand navigation'}
-        className="flex items-center justify-center gap-2 border-t border-border p-2.5 text-xs text-dim hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        {open ? <ChevronsLeft className="size-4" /> : <ChevronsRight className="size-4" />}
-      </button>
     </nav>
   )
 }

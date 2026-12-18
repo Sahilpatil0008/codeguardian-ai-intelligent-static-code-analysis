@@ -1,7 +1,7 @@
 import React from 'react'
 import { Card, CardHeader, CardBody } from '../ui/Card.jsx'
 
-const COLORS = ['var(--app-accent)', 'var(--app-accent-2)', 'var(--app-medium)', 'var(--app-low)', 'var(--app-high)']
+const COLORS = ['var(--app-accent)', 'var(--app-low)', 'var(--app-medium)', 'var(--app-low)', 'var(--app-high)']
 
 /** `repo.languages` is { python: 0.82, javascript: 0.18, ... } - fraction of analysed files. */
 export function LanguageBreakdown({ languages }) {

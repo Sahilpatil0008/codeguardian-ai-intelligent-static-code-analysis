@@ -19,7 +19,7 @@ export function ModelContextBanner({ model }) {
 
   return (
     <div className="panel" style={{ padding: '12px 16px', marginBottom: 12, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-      <Info className="size-4" style={{ flexShrink: 0, marginTop: 2, color: 'var(--indigo)' }} />
+      <Info className="size-4" style={{ flexShrink: 0, marginTop: 2, color: 'var(--app-accent)' }} />
       <div style={{ fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.6 }}>
         <div>
           <b style={{ color: 'var(--text)' }}>{model.name}</b> — trained on {model.data_source}.

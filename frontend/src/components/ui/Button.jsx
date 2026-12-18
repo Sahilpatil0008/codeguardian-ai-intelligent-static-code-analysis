@@ -2,17 +2,20 @@ import React from 'react'
 import { Loader2 } from 'lucide-react'
 import { cn } from './cn.js'
 
+// Primary/secondary follow SPEC_UI_V2's "inverted" button: solid flat fill
+// (text color on bg color, swapped - never a gradient, never a glow),
+// mono uppercase label with wide tracking.
 const VARIANTS = {
-  primary: 'bg-gradient-to-br from-accent to-accent-2 text-white hover:brightness-110 shadow-sm',
-  secondary: 'bg-panel-2 text-text border border-border-lite hover:bg-border-lite',
+  primary: 'bg-text text-bg hover:brightness-110 font-mono uppercase tracking-[0.08em]',
+  secondary: 'bg-transparent text-text border border-border-lite hover:bg-panel-2 font-mono uppercase tracking-[0.08em]',
   ghost: 'bg-transparent text-muted hover:bg-panel-2 hover:text-text',
   danger: 'bg-critical/10 text-critical border border-critical/40 hover:bg-critical/20',
 }
 
 const SIZES = {
-  sm: 'h-7 px-2.5 text-xs gap-1.5 rounded-sm',
-  md: 'h-9 px-3.5 text-sm gap-2 rounded-md',
-  lg: 'h-11 px-5 text-sm gap-2 rounded-md',
+  sm: 'h-7 px-2.5 text-[11.5px] gap-1.5 rounded-btn',
+  md: 'h-9 px-3.5 text-[11.5px] gap-2 rounded-btn',
+  lg: 'h-11 px-5 text-[11.5px] gap-2 rounded-btn',
 }
 
 /**

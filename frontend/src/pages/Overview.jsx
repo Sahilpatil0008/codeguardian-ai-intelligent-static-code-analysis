@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { LayoutDashboard, ShieldCheck, GitFork } from 'lucide-react'
+import { ShieldCheck, GitFork, History as HistoryIcon } from 'lucide-react'
 import { useAppState } from '../state/AppStateContext.jsx'
 import { PageHeader } from '../shell/PageHeader.jsx'
 import { EmptyState } from '../components/ui/EmptyState.jsx'
@@ -10,6 +10,7 @@ import { Tooltip } from '../components/ui/Tooltip.jsx'
 import { fetchModelInfo, fetchHistory } from '../api.js'
 import {
   computeSecurityRating, computeReliabilityRating, computeMaintainabilityRating, isReliabilityFinding,
+  computeBugRiskRating, computeHotspotsReviewedPct, computeHotspotsReviewedRating,
   evaluateQualityGate, makeGateConditions, RATING_EXPLANATIONS,
 } from '../lib/ratings.js'
 import { useSettings } from '../state/useSettings.js'
@@ -21,26 +22,26 @@ import { TypeDonut } from '../components/overview/TypeDonut.jsx'
 import { TopRules } from '../components/overview/TopRules.jsx'
 import { RiskiestFunctions } from '../components/overview/RiskiestFunctions.jsx'
 import { DeltaChips } from '../components/overview/DeltaChips.jsx'
+import { CodeCity } from '../components/overview/CodeCity.jsx'
+import { FindingsOverTime } from '../components/overview/FindingsOverTime.jsx'
+import { IssuesTable } from '../components/overview/IssuesTable.jsx'
 
 export default function Overview() {
-  const { report, filename, language, loading, setJumpLine } = useAppState()
+  const { report, filename, language, loading, setJumpLine, fixAttempts } = useAppState()
   const { settings } = useSettings()
   const navigate = useNavigate()
   const [modelInfo, setModelInfo] = useState(null)
-  const [historyPair, setHistoryPair] = useState(null)
+  const [fileHistory, setFileHistory] = useState([])
 
   useEffect(() => {
     fetchModelInfo().then(setModelInfo).catch(() => setModelInfo(null))
   }, [])
 
   useEffect(() => {
-    if (!report) { setHistoryPair(null); return }
+    if (!report) { setFileHistory([]); return }
     fetchHistory(50)
-      .then((items) => {
-        const matching = items.filter((h) => h.name === filename)
-        setHistoryPair({ current: matching[0] || null, previous: matching[1] || null })
-      })
-      .catch(() => setHistoryPair(null))
+      .then((items) => setFileHistory(items.filter((h) => h.name === filename)))
+      .catch(() => setFileHistory([]))
   }, [report, filename])
 
   if (loading) {
@@ -59,13 +60,14 @@ export default function Overview() {
   if (!report) {
     return (
       <EmptyState
-        icon={LayoutDashboard}
-        title="Nothing analysed yet"
+        icon={ShieldCheck}
+        title="Understand your code before attackers do."
         description="Analyze some code or scan a repository to see the quality gate, ratings and findings breakdown here."
         action={
-          <div className="flex gap-2">
-            <Button variant="primary" onClick={() => navigate('/analyze')}><ShieldCheck className="size-4" /> Analyze code</Button>
-            <Button variant="secondary" onClick={() => navigate('/repository')}><GitFork className="size-4" /> Scan a repository</Button>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button variant="primary" onClick={() => navigate('/analyze')}><ShieldCheck className="size-4" /> Analyze Code</Button>
+            <Button variant="secondary" onClick={() => navigate('/repository')}><GitFork className="size-4" /> Scan Repository</Button>
+            <Button variant="secondary" onClick={() => navigate('/history')}><HistoryIcon className="size-4" /> Open Recent</Button>
           </div>
         }
       />
@@ -77,21 +79,28 @@ export default function Overview() {
   const securityRating = computeSecurityRating(findings)
   const reliabilityRating = computeReliabilityRating(findings)
   const maintainabilityRating = computeMaintainabilityRating(report.quality?.score)
+  const bugRiskRating = computeBugRiskRating(s.bug_probability)
+  const reviewedPct = computeHotspotsReviewedPct(findings, fixAttempts)
+  const reviewedRating = computeHotspotsReviewedRating(reviewedPct)
   const gate = evaluateQualityGate(report, makeGateConditions(settings))
   const securityCount = findings.filter((f) => f.type === 'security').length
   const bugCount = findings.filter((f) => isReliabilityFinding(f)).length
   const testMetrics = modelInfo?.metrics?.test
+  const historyPair = { current: fileHistory[0] || null, previous: fileHistory[1] || null }
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Overview"
         subtitle={`${filename} · ${language}`}
-        actions={historyPair && <DeltaChips current={historyPair.current} previous={historyPair.previous} />}
+        actions={fileHistory.length > 0 && <DeltaChips current={historyPair.current} previous={historyPair.previous} />}
       />
 
       <QualityGateBanner gate={gate} />
 
+      {/* 6 metric tiles: Security / Reliability / Maintainability (ratings),
+          Bug risk ML / Hotspots reviewed (derived ratings), Lines analysed
+          (a plain count never gets a fabricated letter grade). */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <RatingCard
           title="Security"
@@ -110,39 +119,60 @@ export default function Overview() {
         <RatingCard
           title="Maintainability"
           rating={maintainabilityRating}
-          metricValue={report.quality?.score ?? '—'}
+          metricValue={report.quality?.score ?? 'N/A'}
           metricLabel="/ 100 quality score"
           explanation={RATING_EXPLANATIONS.maintainability}
         />
       </div>
-
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <Tooltip content="ML signal, not proof of a bug. See the Models page for how this model was trained and evaluated.">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Tooltip content={`${RATING_EXPLANATIONS.bugRisk} See the Models page for how this model was trained and evaluated.`}>
           <div tabIndex={0} className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
             <MetricCard
-              label="Bug probability"
-              value={`${Math.round(s.bug_probability * 100)}%`}
+              label="Bug risk (ML)"
+              value={s.bug_probability == null ? 'N/A' : `${Math.round(s.bug_probability * 100)}%`}
+              rating={bugRiskRating}
               sub={modelInfo ? `${modelInfo.name.split(' ')[0]}${testMetrics ? ` · test AUC ${testMetrics.auc?.toFixed(2)}` : ''}` : 'ML signal, not proof of a bug'}
             />
           </div>
         </Tooltip>
-        <MetricCard label="Lines analysed" value={report.metrics?.lines ?? '—'} />
-        <MetricCard label="Functions analysed" value={report.hotspots?.length ?? 0} />
-        <MetricCard label="Language" value={language} />
+        <Tooltip content={RATING_EXPLANATIONS.hotspotsReviewed}>
+          <div tabIndex={0} className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            <MetricCard
+              label="Hotspots reviewed"
+              value={reviewedPct == null ? 'N/A' : `${reviewedPct}%`}
+              rating={reviewedRating}
+              sub="findings with a recorded fix attempt this session"
+            />
+          </div>
+        </Tooltip>
+        <MetricCard label="Lines analysed" value={report.metrics?.lines ?? 'N/A'} sub={`${report.hotspots?.length ?? 0} function(s)`} />
       </div>
 
+      <CodeCity
+        hotspots={report.hotspots || []}
+        onSelect={(b) => { setJumpLine({ line: b.line, ts: Date.now() }); navigate('/analyze') }}
+      />
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <SeverityBar counts={s.counts} />
+        <FindingsOverTime history={fileHistory} />
         <TypeDonut findings={findings} />
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <SeverityBar counts={s.counts} />
         <TopRules findings={findings} />
-        <RiskiestFunctions
-          hotspots={report.hotspots || []}
-          onJump={(h) => { setJumpLine({ line: h.line, ts: Date.now() }); navigate('/analyze') }}
-        />
       </div>
+
+      <RiskiestFunctions
+        hotspots={report.hotspots || []}
+        onJump={(h) => { setJumpLine({ line: h.line, ts: Date.now() }); navigate('/analyze') }}
+      />
+
+      <IssuesTable
+        findings={findings}
+        filename={filename}
+        onOpen={(f) => { setJumpLine({ line: f.line, ts: Date.now() }); navigate('/analyze') }}
+      />
     </div>
   )
 }

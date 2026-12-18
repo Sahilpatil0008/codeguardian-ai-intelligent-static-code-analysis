@@ -1,6 +1,8 @@
 export { Button, IconButton } from './Button.jsx'
 export { Badge, SeverityBadge } from './Badge.jsx'
 export { RatingBadge } from './RatingBadge.jsx'
+export { RatingCircle } from './RatingCircle.jsx'
+export { SeverityDot } from './SeverityDot.jsx'
 export { Card, CardHeader, CardBody, CardFooter } from './Card.jsx'
 export { Tabs, TabPanel } from './Tabs.jsx'
 export { Tooltip } from './Tooltip.jsx'
