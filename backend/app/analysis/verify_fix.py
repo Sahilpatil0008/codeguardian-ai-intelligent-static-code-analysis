@@ -19,9 +19,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .pipeline import analyze_code
-from .repair import Patch, generate_patch
+from .repair import Patch
+from .patch_model import DeterministicProposer, PatchHunk, apply_patch_hunk, extract_local_context
 from ..core.quality import compute_quality
 from ..core.risk import overall_risk
+
+_DEFAULT_PROPOSER = DeterministicProposer()
 
 SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
@@ -36,6 +39,8 @@ class VerificationResult:
     changed_lines: int = 0
     fixed_code: str = ""
     patch: Patch | None = None
+    patch_hunk: PatchHunk | None = None   # formal {file,startLine,endLine,originalText,replacementText,findingId,confidence}
+    description: str = ""
     confidence: str = "HIGH"          # HIGH deterministic+verified | MEDIUM heuristic
     structured: dict = field(default_factory=dict)
 
@@ -76,32 +81,76 @@ def _key(f):
 
 
 def generate_and_verify(code: str, filename: str, finding: dict, language: str | None = None,
-                        scope_code: str | None = None, scope_report: dict | None = None) -> VerificationResult:
+                        scope_code: str | None = None, scope_report: dict | None = None,
+                        proposer=None) -> VerificationResult:
     """Verify against `scope_code` (large files: the analyzed slice) while the
-    patch itself is generated from and applied to the FULL source."""
+    patch itself is generated from and applied to the FULL source.
+
+    `proposer` defaults to the deterministic rule engine (DeterministicProposer)
+    but accepts any PatchProposer - this is the seam a future LLM-based
+    proposer (or a test double) plugs into without changing anything else
+    in this pipeline. Every hunk a proposer returns, however it was
+    produced, goes through apply_patch_hunk()'s validation (line bounds +
+    originalText match) before a single character of real code is touched -
+    a malformed or hallucinated hunk is rejected here, never crashes and
+    never gets marked verified.
+    """
     lang = language or report_language(filename)
     verify_code = scope_code if scope_code is not None else code
     before_report = scope_report if scope_report is not None else analyze_code(verify_code, filename)
     before = _health(before_report)
+    proposer = proposer or _DEFAULT_PROPOSER
 
-    patch = generate_patch(code, lang, finding)
-    if patch is None:
+    context = extract_local_context(code, finding.get("line", 1) if isinstance(finding, dict) else 1, lang)
+    try:
+        hunk = proposer.propose(code, filename, lang, finding, context)
+    except Exception as e:
+        result = VerificationResult(
+            status="NEEDS_REVIEW", confidence="LOW", before=before, after=dict(before),
+            reasons=[f"The patch proposer raised an error — manual review required ({e})."])
+        result.structured = _payload(result, finding, before, before, 0, [])
+        return result
+
+    if hunk is None:
         result = VerificationResult(
             status="NEEDS_REVIEW", confidence="LOW", before=before, after=dict(before),
             reasons=["No deterministic repair available for this finding type — manual review required."])
         result.structured = _payload(result, finding, before, before, 0, [])
         return result
 
-    fixed_code = patch.apply(code)
+    if not isinstance(hunk, PatchHunk):
+        # a malformed/non-conforming proposer (notably a future LLM-based
+        # one) returned something that isn't even the right shape - treat
+        # exactly like "no fix available", never crash on a missing attribute.
+        result = VerificationResult(
+            status="NEEDS_REVIEW", confidence="LOW", before=before, after=dict(before),
+            reasons=["The patch proposer returned a malformed result (not a PatchHunk) — manual review required."])
+        result.structured = _payload(result, finding, before, before, 0, [])
+        return result
+
+    fixed_code, apply_error = apply_patch_hunk(code, hunk)
+    if fixed_code is None:
+        result = VerificationResult(
+            status="REJECTED", confidence="LOW", before=before, after=dict(before),
+            patch_hunk=hunk, description=hunk.description,
+            reasons=[f"Proposed patch could not be applied: {apply_error}"])
+        result.structured = _payload(result, finding, before, before, 0, [])
+        return result
     if fixed_code.strip() == code.strip():
         result = VerificationResult(
             status="NEEDS_REVIEW", confidence="LOW", before=before, after=dict(before),
+            patch_hunk=hunk, description=hunk.description,
             reasons=["No code change was generated — the repair engine returned the original source."])
         result.structured = _payload(result, finding, before, before, 0, [])
         return result
     # verification runs on the patched SLICE (patch lines lie inside it for
     # slice findings); the returned fixed_code is the full patched source
-    patched_scope = fixed_code if verify_code is code else patch.apply(verify_code)
+    if verify_code is code:
+        patched_scope = fixed_code
+    else:
+        patched_scope, scope_err = apply_patch_hunk(verify_code, hunk)
+        if patched_scope is None:   # defensive: slice/full mismatch - fall back to the full patch
+            patched_scope = fixed_code
     after_report = analyze_code(patched_scope, filename)
     after = _health(after_report)
 
@@ -159,10 +208,11 @@ def generate_and_verify(code: str, filename: str, finding: dict, language: str |
                    f"{_pct(before['bug_probability'])} → {_pct(after['bug_probability'])} · "
                    f"findings {before['findings']} → {after['findings']}."]
 
-    changed = sum((end - start + 1) for start, end, _ in patch.edits if end >= start)
+    changed = hunk.endLine - hunk.startLine + 1
     result = VerificationResult(status=status, reasons=reasons, warnings=warnings,
                                 before=before, after=after, changed_lines=changed,
-                                fixed_code=fixed_code if status != "REJECTED" else "", patch=patch)
+                                fixed_code=fixed_code if status != "REJECTED" else "",
+                                patch_hunk=hunk, description=hunk.description)
     result.structured = _payload(result, finding, before, after, changed, new_findings)
     return result
 
@@ -185,6 +235,7 @@ def _payload(result: VerificationResult, finding: dict, before: dict, after: dic
         "changed_lines": changed,
         "reasons": result.reasons,
         "warnings": result.warnings,
+        "patch_hunk": result.patch_hunk.to_dict() if result.patch_hunk else None,
         "recommendation": {
             "VERIFIED": "Apply verified fix",
             "VERIFIED_WITH_WARNINGS": "Apply fix — review the warnings",

@@ -1,11 +1,13 @@
 """
 Locks in the real rule counts (security_rules.py has 18 checks, rules_c.py
-11, rules_js.py 9, rules_correctness.py 10 = 48 total - rules_correctness.py
+12, rules_js.py 9, rules_correctness.py 10 = 49 total - rules_correctness.py
 grew from 6 to 10 in Phase 1, Part 2: unguarded int()/float() on input(),
-unchecked math.sqrt()/math.log(), unused imports, unused variables). If
-someone adds or removes a rule, this test's failure is the signal to update
-docs - not the other way around (no hand-maintained count should ever need
-editing once a generator exists).
+unchecked math.sqrt()/math.log(), unused imports, unused variables; rules_c.py
+grew from 11 to 12 in Phase 4: C-B203 unchecked malloc/calloc/realloc return
+value, added alongside its deterministic fix generator). If someone adds or
+removes a rule, this test's failure is the signal to update docs - not the
+other way around (no hand-maintained count should ever need editing once a
+generator exists).
 """
 from fastapi.testclient import TestClient
 from app.analysis.rule_inventory import collect_rules
@@ -25,7 +27,7 @@ def test_rules_endpoint_matches_collect_rules():
 def test_collects_the_real_known_rule_count():
     rows = collect_rules()
     ids = {r["id"] for r in rows}
-    assert len(ids) == 48, f"expected 48 distinct rule ids, got {len(ids)}: {sorted(ids)}"
+    assert len(ids) == 49, f"expected 49 distinct rule ids, got {len(ids)}: {sorted(ids)}"
 
 
 def test_every_row_has_the_required_fields():
@@ -46,7 +48,7 @@ def test_per_file_rule_id_counts_match_the_audited_numbers():
     js_ids = {r["id"] for r in rows if r["language"] == "javascript"}
     # security_rules.py (18) + rules_correctness.py (10), both language="python"
     assert len(py_ids) == 18 + 10
-    assert len(c_ids) == 11
+    assert len(c_ids) == 12
     assert len(js_ids) == 9
 
 

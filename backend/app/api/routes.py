@@ -33,7 +33,8 @@ from pydantic import BaseModel, Field
 from .. import storage
 from ..analysis.pipeline import analyze_code
 from ..analysis.large_file import analyze_large_file_chunked
-from ..analysis.verify_fix import generate_and_verify
+from ..analysis.verify_fix import generate_and_verify, report_language
+from ..analysis.patch_model import DeterministicProposer, extract_local_context, find_overlapping
 from ..core.languages import PACKS
 from ..ml.predictor import Predictor
 from ..samples import SAMPLES
@@ -332,8 +333,9 @@ def fix_generate(req: FixRequest):
         "before": result.before,
         "after": result.after,
         "changed_lines": result.changed_lines,
-        "description": result.patch.description if result.patch else None,
-        "patch_edits": result.patch.edits if result.patch else [],
+        "description": result.description or None,
+        "patch_edits": [],   # deprecated internal multi-edit format - see "patch_hunk" below
+        "patch_hunk": result.patch_hunk.to_dict() if result.patch_hunk else None,
         "fixed_code": result.fixed_code,
         "verification": result.structured,    # spec §8 structured JSON
     }
@@ -380,6 +382,32 @@ def fix_all(req: FixAllRequest):
     first_scope_code, first_scope_meta = _repair_scope(req.code, req.filename, req.language)
     report = analyze_code(first_scope_code, req.filename, _predictor, req.language)
 
+    # Upfront, informational overlap detection (spec: "group, generate
+    # independent patches, detect overlaps ... list the rest for manual
+    # review"). This does NOT change which findings the loop below attempts
+    # or in what order - that loop already re-analyzes fresh before every
+    # single fix, which is the stronger, already-tested correctness
+    # guarantee. This pass only tells the caller WHICH findings' patches
+    # would, by original line range, collide with another finding's patch -
+    # real information the fresh-every-time loop doesn't surface on its own.
+    proposer = DeterministicProposer()
+    candidate_hunks = {}
+    for f in report["findings"]:
+        if f["type"] not in ("security", "correctness", "bug"):
+            continue
+        try:
+            ctx = extract_local_context(first_scope_code, f["line"], req.language or report_language(req.filename))
+            hunk = proposer.propose(first_scope_code, req.filename, req.language or report_language(req.filename), f, ctx)
+        except Exception:
+            hunk = None
+        if hunk is not None:
+            candidate_hunks[(f["rule_id"], f["line"])] = hunk
+    _independent, _conflicting = find_overlapping(list(candidate_hunks.values()))
+    conflicting_finding_ids = {h.findingId for h in _conflicting}
+    overlap_groups = [
+        {"findingId": h.findingId, "lines": [h.startLine, h.endLine]} for h in _conflicting
+    ]
+
     results = []
     fixed = skipped = 0
     # (rule_id, line) from a FRESH re-analysis each iteration - always accurate
@@ -418,6 +446,8 @@ def fix_all(req: FixAllRequest):
         entry = {"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
                  "status": res.status, "confidence": res.confidence,
                  "reasons": res.reasons[:2]}
+        if f"{f['rule_id']}:{f['line']}" in conflicting_finding_ids:
+            entry["overlaps_with_another_fix"] = True
         if res.status in ("VERIFIED", "VERIFIED_WITH_WARNINGS") and res.fixed_code:
             current = res.fixed_code          # chain the verified patch
             fixed += 1
@@ -434,6 +464,7 @@ def fix_all(req: FixAllRequest):
         "fixed": fixed,
         "skipped": skipped,
         "results": results,
+        "overlap_groups": overlap_groups,   # findings whose patch spans collided with another's (by original line range)
         "fixed_code": current if fixed else None,
         "before": {"security": report["summary"]["security_score"],
                    "bug_probability": report["summary"]["bug_probability"],

@@ -195,6 +195,7 @@ export default function Analyze() {
                   stale={isStale}
                   onAttempt={recordFixAttempt}
                   onApplyFix={(fixed) => { setCode(fixed); setActiveSample(null); runAnalysisWith(fixed) }}
+                  onRevertFix={(prev) => { setCode(prev); setActiveSample(null); runAnalysisWith(prev) }}
                 />
               </div>
             </ErrorBoundary>
@@ -227,6 +228,7 @@ export default function Analyze() {
             filename={filename}
             attempts={fixAttempts.filter((a) => a.rule_id === detail.issue.rule_id && a.line === detail.issue.line)}
             onApply={(fixed) => { setCode(fixed); setActiveSample(null); runAnalysisWith(fixed); setDetail(null) }}
+            onRevert={(prev) => { setCode(prev); setActiveSample(null); runAnalysisWith(prev); setDetail(null) }}
             onAttempt={recordFixAttempt}
           />
         )}

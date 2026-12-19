@@ -322,6 +322,17 @@ textarea.code {
   background: #0a0f1d; border: 1px solid var(--border); border-radius: 8px;
   padding: 10px 12px; color: #9fb3d9; overflow-x: auto; margin: 0 0 8px;
 }
+.diff-view-v2 { background: var(--panel-2); color: var(--text); padding: 2px 0; }
+.diff-view-v2 .diff-row { display: flex; gap: 8px; padding: 0 10px; white-space: pre; }
+.diff-view-v2 .diff-ln { width: 36px; flex: none; text-align: right; color: var(--dim); user-select: none; }
+.diff-view-v2 .diff-sign { width: 10px; flex: none; font-weight: 800; }
+.diff-view-v2 .diff-same { color: var(--muted); }
+.diff-view-v2 .diff-same .diff-sign { color: var(--dim); }
+.diff-view-v2 .diff-add { background: rgba(52,211,153,.1); color: var(--text); }
+.diff-view-v2 .diff-add .diff-sign { color: var(--ok); }
+.diff-view-v2 .diff-del { background: rgba(242,139,139,.1); color: var(--text); }
+.diff-view-v2 .diff-del .diff-sign { color: var(--critical); }
+.diff-view-v2 .diff-ctx { padding: 2px 10px; color: var(--dim); font-style: italic; }
 .reason-list { margin: 0 0 10px; padding-left: 18px; color: var(--muted); font-size: 11.5px; }
 
 /* run console */
@@ -451,6 +462,8 @@ textarea.code {
 .fw-check.ok { color: var(--ok); }
 .fw-check.bad { color: var(--critical); font-weight: 700; }
 .fw-applied { color: var(--ok); font-weight: 700; font-size: 12.5px; }
+.fw-neverwritten { font-size: 10.5px; color: var(--dim); margin: -4px 0 8px; }
+.fw-decision-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .stale-banner, .stale-note {
   display: flex; align-items: center; gap: 8px;
   background: rgba(250,204,21,.09); border: 1px solid rgba(250,204,21,.4);
@@ -715,6 +728,8 @@ textarea.code { caret-color: var(--cyan); }
 .fixall-list { margin-bottom: 12px; }
 .fixall-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .fixall-row:last-child { border-bottom: 0; }
+.fixall-overlap-note { font-size: 11px; color: var(--medium); margin-top: 8px; padding: 7px 10px;
+  border: 1px solid rgba(233,201,107,.35); border-radius: 8px; background: rgba(233,201,107,.07); }
 .fixall-title { font-size: 12px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fixall-meta { margin-left: auto; font-size: 10px; color: var(--dim); font-family: var(--mono); white-space: nowrap; }
 

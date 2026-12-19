@@ -168,6 +168,7 @@ export function RepoExplorer({ repo, jumpToPath }) {
   const [jumpLine, setJumpLine] = useState(null)
   const [analyzing, setAnalyzing] = useState(false)
   const [analyzeError, setAnalyzeError] = useState(null)
+  const [fileStale, setFileStale] = useState(false)
   // Files analyzed/fixed on-demand this session (never persisted to the
   // stored scan) - path -> { status, counts, security_score, ... } so BOTH
   // the tree badge/dot and the open viewer reflect real, freshly-run
@@ -190,7 +191,7 @@ export function RepoExplorer({ repo, jumpToPath }) {
 
   const open = async (meta, nodePath) => {
     setSelected(meta)
-    setContent(null); setCopied(false); setOpenFindingId(null); setAnalyzeError(null)
+    setContent(null); setCopied(false); setOpenFindingId(null); setAnalyzeError(null); setFileStale(false)
     const path = meta?.file || nodePath
     if (!path) return
     const shouldFetch = contentAvailableFor(path)
@@ -249,10 +250,14 @@ export function RepoExplorer({ repo, jumpToPath }) {
 
   /** Apply a verified repo-file patch: updates the viewed source and
    * re-analyzes it for real (never trusts the pre-patch findings list) -
-   * applies to this viewer session only, never written back to GitHub. */
+   * applies to this viewer session only, never written back to GitHub.
+   * Marks the file STALE the moment content changes, cleared only once the
+   * fresh re-analysis actually returns - findings must never be shown next
+   * to source they no longer describe. */
   const applyRepoFix = async (fixedCode) => {
     setContent(fixedCode)
     setOpenFindingId(null)
+    setFileStale(true)
     try {
       const report = await analyzeCode(fixedCode, selected.file)
       const patch = {
@@ -268,7 +273,10 @@ export function RepoExplorer({ repo, jumpToPath }) {
       }
       setSelected((prev) => ({ ...prev, ...patch }))
       setLiveMeta((m) => ({ ...m, [selected.file]: patch }))
-    } catch { /* patched content is still shown even if the re-analyze call fails */ }
+    } catch { /* patched content is still shown even if the re-analyze call fails */
+    } finally {
+      setFileStale(false)
+    }
   }
 
   const toggle = (path) =>
@@ -412,6 +420,9 @@ export function RepoExplorer({ repo, jumpToPath }) {
               </div>
 
               {analyzeError && <div className="err-banner" style={{ margin: '0 0 8px' }}>{analyzeError}</div>}
+              {fileStale && (
+                <div className="stale-note">⚠ STALE — re-analyzing the patched source, findings below are from before the fix…</div>
+              )}
 
               {content === null && !isAsset && !isLarge && !isUnsupported && (
                 <div className="rex-code">
@@ -450,7 +461,7 @@ export function RepoExplorer({ repo, jumpToPath }) {
                 />
               )}
 
-              {(selected.findings || []).length > 0 && (
+              {!fileStale && (selected.findings || []).length > 0 && (
                 <div className="rex-findings">
                   <div className="rex-findings-note">Fixes generated here apply to this viewer session only — never written back to GitHub.</div>
                   {(selected.findings || []).slice(0, 20).map((f) => {
@@ -469,7 +480,7 @@ export function RepoExplorer({ repo, jumpToPath }) {
                         {isOpen && content && (
                           <div className="rex-finding-detail">
                             <button className="act-btn" onClick={(e) => { e.stopPropagation(); setDetail({ issue: f, tab: 'why' }) }}>ⓘ Explain</button>
-                            <FixPanel finding={f} code={content} filename={selected.file} onApply={applyRepoFix} onAttempt={() => {}} />
+                            <FixPanel finding={f} code={content} filename={selected.file} onApply={applyRepoFix} onAttempt={() => {}} onRevert={applyRepoFix} />
                           </div>
                         )}
                       </div>

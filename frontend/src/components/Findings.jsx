@@ -5,7 +5,7 @@ const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3 }
 
 const PAGE = 50
 
-export default function Findings({ findings, onJump, onExplain, code, filename, onApplyFix, stale, onAttempt }) {
+export default function Findings({ findings, onJump, onExplain, code, filename, onApplyFix, stale, onAttempt, onRevertFix }) {
   const [openId, setOpenId] = useState(null)
   const [page, setPage] = useState(0)
   useEffect(() => setPage(0), [findings])
@@ -96,7 +96,7 @@ export default function Findings({ findings, onJump, onExplain, code, filename, 
                   </div>
                 </div>
                 {code && !stale && (
-                  <FixPanel finding={f} code={code} filename={filename} onApply={onApplyFix} onAttempt={onAttempt} />
+                  <FixPanel finding={f} code={code} filename={filename} onApply={onApplyFix} onAttempt={onAttempt} onRevert={onRevertFix} />
                 )}
                 {code && stale && (
                   <div className="stale-note">Re-analyze to enable fix generation for the current code.</div>

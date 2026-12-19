@@ -1,20 +1,29 @@
 import React, { useState } from 'react'
 import { generateFix } from '../api.js'
+import { DiffView } from './DiffView.jsx'
+import { unifiedDiffText } from '../lib/diff.js'
+import { downloadBlob } from '../lib/download.js'
 
 /**
- * Staged one-click fix workflow, per finding:
- *   [Generate Fix] → patch + verification pipeline checklist → diff preview
- *   → BEFORE/AFTER → [Apply Fix] (verified only, never auto)
+ * Staged fix workflow, per finding:
+ *   [Generate Fix] -> patch + verification pipeline checklist -> diff preview
+ *   -> BEFORE/AFTER -> Accept (verified only) / Reject / Regenerate
+ *   -> (after accept) Revert, Download fixed file, Download patch (.diff)
+ *
+ * Never written back to GitHub or any real repository - this only ever
+ * changes the in-browser editor/viewer content, which the caller then
+ * re-analyzes for real via onApply.
  */
-export default function FixPanel({ finding, code, filename, onApply, onAttempt }) {
+export default function FixPanel({ finding, code, filename, onApply, onAttempt, onRevert }) {
   const [state, setState] = useState('idle')    // idle | working | done
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
   const [applied, setApplied] = useState(false)
   const [patchCopied, setPatchCopied] = useState(false)
+  const [preApplyCode, setPreApplyCode] = useState(null)
 
   const generate = async () => {
-    setState('working'); setError(null)
+    setState('working'); setError(null); setApplied(false)
     try {
       const r = await generateFix(code, filename, finding.rule_id, finding.line)
       setResult(r)
@@ -29,28 +38,31 @@ export default function FixPanel({ finding, code, filename, onApply, onAttempt }
     }
   }
 
+  const reject = () => {
+    onAttempt?.({
+      ...finding, fixStatus: 'REJECTED_BY_USER', applied: false,
+      timestamp: Date.now(), source: 'generate-fix',
+    })
+    setState('idle'); setResult(null); setError(null)
+  }
+
   const status = result?.status || result?.decision
   // NaN/undefined guard: every displayed metric must be a finite number
   const B = { ...(result?.before || {}) }, A = { ...(result?.after || {}) }
   for (const o of [B, A]) for (const k of ['security', 'quality', 'bug_probability', 'findings'])
     if (!Number.isFinite(o[k])) o[k] = 0
   const applyable = status === 'VERIFIED' || status === 'VERIFIED_WITH_WARNINGS'
-  const STATUS_META = {
-    VERIFIED: ['\u2713 VERIFIED FIX', 'ok'],
-    VERIFIED_WITH_WARNINGS: ['\u26a0 VERIFIED WITH WARNINGS \u2014 apply, then review', 'warn'],
-    NEEDS_REVIEW: ['\uD83D\uDD0D NEEDS MANUAL REVIEW', 'review'],
-    REJECTED: ['\u2715 FIX REJECTED', 'bad'],
-  }
+  const hunk = result?.patch_hunk || result?.verification?.patch_hunk
 
   // Every row below reflects what the backend's verify_fix pipeline actually
   // found (result.verification), not an assumed/always-green sequence - a
-  // fix that fails step 2 must show step 2 as failed, not a false \u2713.
+  // fix that fails step 2 must show step 2 as failed, not a false ✓.
   const v = result?.verification || {}
   const hasPatch = Boolean(result?.fixed_code)
   const noNewSeriousFindings = (v.new_critical_findings ?? 0) === 0 && (v.new_high_findings ?? 0) === 0
   const noRegressions = (result?.warnings?.length ?? 0) === 0
   const checklist = result && [
-    { ok: hasPatch, label: hasPatch ? `Patch generated \u2014 ${result.description || 'minimal edit'}` : 'No deterministic patch available for this rule' },
+    { ok: hasPatch, label: hasPatch ? `Patch generated — ${result.description || 'minimal edit'}` : 'No deterministic patch available for this rule' },
     { ok: v.syntax_valid, label: v.syntax_valid ? 'Patched code parses OK' : 'Patch introduced a syntax error' },
     { ok: v.original_finding_resolved, label: v.original_finding_resolved ? 'Target finding resolved' : 'Original finding still present after the patch' },
     { ok: noNewSeriousFindings, label: noNewSeriousFindings ? 'No new critical/high findings' : `New finding(s) introduced: ${(v.new_findings || []).join(', ')}` },
@@ -58,24 +70,37 @@ export default function FixPanel({ finding, code, filename, onApply, onAttempt }
   ]
 
   const copyPatch = () => {
-    navigator.clipboard?.writeText(diff(code, result.fixed_code))
+    if (!hunk) return
+    navigator.clipboard?.writeText(unifiedDiffText(filename, hunk.originalText, hunk.replacementText, hunk.startLine))
     setPatchCopied(true); setTimeout(() => setPatchCopied(false), 1200)
+  }
+
+  const downloadFixedFile = () => {
+    if (!result?.fixed_code) return
+    downloadBlob(filename || 'fixed.txt', result.fixed_code, 'text/plain')
+  }
+
+  const downloadPatch = () => {
+    if (!hunk) return
+    const text = unifiedDiffText(filename, hunk.originalText, hunk.replacementText, hunk.startLine)
+    downloadBlob(`${(filename || 'fix').replace(/\//g, '_')}.diff`, text, 'text/plain')
   }
 
   return (
     <div className="detail-block fix-workflow">
       <div className="detail-label">🛠 Repair workflow</div>
+      <div className="fw-neverwritten">Never written back to any real repository — only this viewer's content changes.</div>
 
       {state === 'idle' && (
         <div className="fw-actions">
           <button className="btn btn-primary" onClick={generate}>⚡ Generate Fix</button>
-          <span className="fw-hint">minimal patch → verify → review diff → apply</span>
+          <span className="fw-hint">minimal patch → verify → review diff → accept</span>
         </div>
       )}
       {state === 'working' && (
         <div className="detail-text">
           <span className="spin" style={{ display: 'inline-block', verticalAlign: '-2px' }} />
-          &nbsp;Repair Agent: extracting context → generating minimal patch → verification pipeline…
+          &nbsp;Repair Agent: extracting local context → generating minimal patch → verification pipeline…
         </div>
       )}
       {error && <div className="err-banner" style={{ margin: 0 }}>{error}</div>}
@@ -87,7 +112,7 @@ export default function FixPanel({ finding, code, filename, onApply, onAttempt }
               <div key={i} className={`fw-check ${c.ok ? 'ok' : 'bad'}`}>{c.ok ? '✓' : '✗'} {c.label}</div>
             ))}
             <div className={`fw-check ${applyable ? 'ok' : 'bad'}`}>
-              {applyable ? '✓ VERIFIED FIX — safe to apply' : '✗ FIX REJECTED — manual review needed'}
+              {applyable ? '✓ VERIFIED FIX — safe to apply' : '✗ FIX REJECTED/CANDIDATE — manual review needed'}
             </div>
           </div>
 
@@ -111,48 +136,53 @@ export default function FixPanel({ finding, code, filename, onApply, onAttempt }
           <div className="changed-note">Changed lines: {result.changed_lines} · fixed {result.before.findings - A.findings} · remaining {A.findings}</div>
 
           <div className="detail-label" style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 8 }}>
-            Preview diff
-            <button className="act-btn" style={{ marginLeft: 'auto' }} onClick={copyPatch} disabled={!result.fixed_code}>
+            Preview diff {hunk && <span className="fw-hint">lines {hunk.startLine}–{hunk.endLine}</span>}
+            <button className="act-btn" style={{ marginLeft: 'auto' }} onClick={copyPatch} disabled={!hunk}>
               {patchCopied ? '✓ Copied' : '⧉ Copy patch'}
             </button>
           </div>
-          <pre className="diff-view">{diff(code, result.fixed_code)}</pre>
+          {hunk ? (
+            <DiffView before={hunk.originalText} after={hunk.replacementText} startLine={hunk.startLine} />
+          ) : (
+            <div className="rex-note">(no patch available for this finding)</div>
+          )}
 
           <ul className="reason-list">{result.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
 
-          {applyable && !applied && (
-            <button className="btn btn-primary" onClick={() => {
-              setApplied(true)
-              onAttempt?.({
-                ...finding, fixStatus: status, applied: true,
-                before: result.before, after: result.after, reasons: result.reasons, changed_lines: result.changed_lines,
-                timestamp: Date.now(), source: 'generate-fix',
-              })
-              onApply(result.fixed_code)
-            }}>
-              ✔ Apply Fix &amp; Re-analyze
-            </button>
+          {!applied && (
+            <div className="fw-decision-actions">
+              {applyable && (
+                <button className="btn btn-primary" onClick={() => {
+                  setPreApplyCode(code)
+                  setApplied(true)
+                  onAttempt?.({
+                    ...finding, fixStatus: status, applied: true,
+                    before: result.before, after: result.after, reasons: result.reasons, changed_lines: result.changed_lines,
+                    timestamp: Date.now(), source: 'generate-fix',
+                  })
+                  onApply(result.fixed_code)
+                }}>
+                  ✔ Accept &amp; Re-analyze
+                </button>
+              )}
+              <button className="act-btn" onClick={generate}>↻ Regenerate</button>
+              <button className="act-btn" onClick={reject}>✕ Reject</button>
+            </div>
           )}
-          {applied && <span className="fw-applied">✓ Applied — re-analysis running…</span>}
+          {applied && (
+            <div className="fw-decision-actions">
+              <span className="fw-applied">✓ Applied — re-analysis running…</span>
+              <button className="act-btn" onClick={downloadFixedFile} disabled={!result.fixed_code}>⬇ Download fixed file</button>
+              <button className="act-btn" onClick={downloadPatch} disabled={!hunk}>⬇ Download patch (.diff)</button>
+              {onRevert && preApplyCode != null && (
+                <button className="act-btn" onClick={() => { onRevert(preApplyCode); setApplied(false); setState('idle'); setResult(null) }}>
+                  ↩ Revert
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
   )
-}
-
-function diff(original, fixed) {
-  if (!fixed) return '(no patched code)'
-  const a = original.split('\n'), b = fixed.split('\n'), out = []
-  let i = 0, j = 0
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) { i++; j++; continue }
-    let ii = i, jj = j
-    while (ii < a.length && (jj >= b.length || a[ii] !== b[jj])) ii++
-    while (jj < b.length && (ii >= a.length || a[ii] !== b[jj])) jj++
-    if (ii === i && jj === j) { i++; j++; continue }
-    for (let k = i; k < ii; k++) out.push(`- ${a[k]}`)
-    for (let k = j; k < jj; k++) out.push(`+ ${b[k]}`)
-    i = ii; j = jj
-  }
-  return out.join('\n') || '(no changes)'
 }

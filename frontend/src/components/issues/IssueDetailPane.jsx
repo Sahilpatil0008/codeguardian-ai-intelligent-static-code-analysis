@@ -59,11 +59,11 @@ function HowToFixTab({ issue }) {
   )
 }
 
-function ActivityTab({ issue, attempts, code, filename, onApply, onAttempt, editable }) {
+function ActivityTab({ issue, attempts, code, filename, onApply, onAttempt, onRevert, editable }) {
   return (
     <div className="space-y-4">
       {code && editable ? (
-        <FixPanel finding={issue} code={code} filename={filename} onApply={onApply} onAttempt={onAttempt} />
+        <FixPanel finding={issue} code={code} filename={filename} onApply={onApply} onAttempt={onAttempt} onRevert={onRevert} />
       ) : (
         <p className="text-sm text-muted">
           {editable ? 'Open this finding from Analyze to generate a fix.' : 'Interactive fix generation is only available from the Analyze page.'}
@@ -95,7 +95,7 @@ function ActivityTab({ issue, attempts, code, filename, onApply, onAttempt, edit
 }
 
 /** Detail pane for the selected issue: Why / Where / How to fix / Activity. */
-export function IssueDetailPane({ issue, code, filename, attempts, onApply, onAttempt, initialTab = 'why', editable = true }) {
+export function IssueDetailPane({ issue, code, filename, attempts, onApply, onAttempt, onRevert, initialTab = 'why', editable = true }) {
   const [tab, setTab] = useState(initialTab)
   if (!issue) {
     return <p className="p-4 text-sm text-muted">Select an issue to see details.</p>
@@ -129,7 +129,7 @@ export function IssueDetailPane({ issue, code, filename, attempts, onApply, onAt
         <TabPanel id="where" active={tab}><WhereTab issue={issue} code={code} /></TabPanel>
         <TabPanel id="fix" active={tab}><HowToFixTab issue={issue} /></TabPanel>
         <TabPanel id="activity" active={tab}>
-          <ActivityTab issue={issue} attempts={attempts} code={code} filename={filename} onApply={onApply} onAttempt={onAttempt} editable={editable} />
+          <ActivityTab issue={issue} attempts={attempts} code={code} filename={filename} onApply={onApply} onAttempt={onAttempt} onRevert={onRevert} editable={editable} />
         </TabPanel>
       </div>
     </div>

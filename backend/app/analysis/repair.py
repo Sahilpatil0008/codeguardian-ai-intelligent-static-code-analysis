@@ -348,6 +348,24 @@ def _fix_js_loose_eq(lines, line, snippet, rule_id):
     return Patch(rule_id, line, "Use strict equality", [(line, line, [new])])
 
 
+def _fix_js_secret(lines, line, snippet, rule_id):
+    """Hardcoded secret (object-literal `key: "value"` or `const key = "value"`)
+    -> process.env.KEY, matching the Python _fix_secret convention."""
+    target = lines[line - 1]
+    m = re.match(r'^(\s*)((?:const|let|var)\s+)?(["\']?)([\w-]+)\3(\s*[:=]\s*)(["\'])([^"\']{6,})\6(\s*[,;]?)\s*$', target)
+    if not m:
+        return None
+    ind, decl, quote, name, sep, _q, _val, trail = m.groups()
+    decl = decl or ""
+    env_name = re.sub(r"[^A-Za-z0-9]", "_", name).upper()
+    if ":" in sep:
+        new = f'{ind}{decl}{quote}{name}{quote}: process.env.{env_name}{trail}'
+    else:
+        new = f"{ind}{decl}{name} = process.env.{env_name}{trail}"
+    return Patch(rule_id, line, "Move the secret to an environment variable (rotate the exposed one!)",
+                 [(line, line, [new])])
+
+
 def _fix_c_gets(lines, line, snippet, rule_id):
     target = lines[line - 1]
     ind = _indent_of(target)
@@ -378,6 +396,24 @@ def _fix_c_strcpy(lines, line, snippet, rule_id):
         bounded = {"strcpy": "strncpy", "strcat": "strncat"}[fn]
         new = f"{ind}{bounded}({dst}, {rest}, sizeof({dst}) - 1){trailing}"
     return Patch(rule_id, line, f"Use size-bounded {bounded}()", [(line, line, [new])])
+
+
+def _fix_c_unchecked_malloc(lines, line, snippet, rule_id):
+    """var = malloc(...) with no NULL check -> insert the guard right after."""
+    from .rules_c import _MALLOC_ASSIGN_RE
+    target = lines[line - 1]
+    m = _MALLOC_ASSIGN_RE.match(target)
+    if not m:
+        return None
+    var = m.group(1)
+    ind = _indent_of(target)
+    guard = [
+        f"{ind}if ({var} == NULL) {{",
+        f'{ind}    perror("allocation failed");',
+        f"{ind}    exit(EXIT_FAILURE);",
+        f"{ind}}}",
+    ]
+    return Patch(rule_id, line, "Check the allocation result before use", [(line + 1, line, guard)])
 
 
 def _fix_c_system(lines, line, snippet, rule_id):
@@ -494,6 +530,7 @@ JS_FIXES = {
     "JS-S101": _fix_js_eval,
     "JS-S102": _fix_js_eval,
     "JS-S105": _fix_js_innerhtml,
+    "JS-S107": _fix_js_secret,
     "JS-Q201": _fix_js_loose_eq,
 }
 C_FIXES = {
@@ -502,6 +539,7 @@ C_FIXES = {
     "C-S103": _fix_c_strcpy,
     "C-S104": _fix_c_strcpy,
     "C-S106": _fix_c_system,
+    "C-B203": _fix_c_unchecked_malloc,
 }
 
 

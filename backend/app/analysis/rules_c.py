@@ -6,6 +6,8 @@ overflows, null-pointer risks and command injection.
 """
 from __future__ import annotations
 
+import re
+
 from ..core.ast_parser import ParseResult, walk, node_text, call_name
 from ..core.languages import LanguagePack
 from .security_rules import Finding
@@ -38,6 +40,9 @@ DANGER_CALLS = {
 
 ALLOC_TYPES = {"malloc", "calloc", "realloc", "strdup"}
 FREE_TYPES = {"free"}
+
+# `type *var = malloc(...)` or plain `var = malloc(...)` (calloc/realloc too)
+_MALLOC_ASSIGN_RE = re.compile(r"^\s*(?:[\w\s]*\*\s*|[\w\s]*\s)?(\w+)\s*=\s*(?:malloc|calloc|realloc)\s*\(")
 
 
 def run_rules(result: ParseResult, pack: LanguagePack | None = None) -> list[Finding]:
@@ -95,6 +100,26 @@ def run_rules(result: ParseResult, pack: LanguagePack | None = None) -> list[Fin
                     "Fixed-size stack buffer used with unbounded copy",
                     "high", i + 1, i + 1, line.strip(), "CWE-121", 0.7))
                 break
+
+    # unchecked malloc/calloc/realloc return value - a following allocation
+    # failure silently NULL-derefs instead of being handled. Text-windowed
+    # like the buffer check above (not full AST) - the allocation statement
+    # and its guard are always on adjacent lines in practice, and this keeps
+    # the check simple and fast even on a very large file.
+    for i, line in enumerate(lines):
+        m = _MALLOC_ASSIGN_RE.match(line)
+        if not m:
+            continue
+        var = m.group(1)
+        window = "\n".join(lines[i + 1:i + 4])
+        guarded = bool(re.search(rf"\b{re.escape(var)}\s*(==|!=)\s*NULL", window) or
+                       re.search(rf"\bif\s*\(\s*!\s*{re.escape(var)}\b", window) or
+                       re.search(rf"\bassert\s*\(\s*{re.escape(var)}\b", window))
+        if not guarded:
+            out.append(Finding(
+                "C-B203", "bug",
+                f"Unchecked return value of allocation into '{var}' - a NULL result is never tested",
+                "medium", i + 1, i + 1, line.strip(), "CWE-252", 0.7))
 
     order = {"critical": 4, "high": 3, "medium": 2, "low": 1}
     out.sort(key=lambda f: (f.line, -order[f.severity]))

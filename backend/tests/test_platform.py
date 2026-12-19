@@ -430,3 +430,30 @@ def test_fix_all_clean_code():
     r = client.post("/api/fix/all", json={"code": "def add(a, b):\n    return a + b\n"})
     b = r.json()
     assert b["fixed"] == 0 and b["results"] == [] and b["fixed_code"] is None
+
+
+def test_fix_all_reports_overlapping_patches():
+    """Two findings whose deterministic patches touch the same original line
+    (CG-B202's mutable-default fix spans lines 1-2; CG-S101's eval fix is at
+    line 2) must be surfaced as overlapping - informational, not a reason to
+    skip them (the iterative loop still re-analyzes fresh each time and can
+    resolve both), but the batch result must say so explicitly rather than
+    silently hiding the risk."""
+    code = "def f(items=[]):\n    x = eval(input())\n    return items\n"
+    r = client.post("/api/fix/all", json={"code": code, "filename": "a.py"})
+    b = r.json()
+    assert b["overlap_groups"], "expected at least one reported overlap group"
+    overlapped_ids = {g["findingId"] for g in b["overlap_groups"]}
+    assert "CG-B202:1" in overlapped_ids
+    flagged = [row for row in b["results"] if row.get("overlaps_with_another_fix")]
+    assert any(row["rule_id"] == "CG-B202" for row in flagged)
+    # the OTHER (non-conflicting-winner) finding must not be flagged
+    assert not any(row["rule_id"] == "CG-S101" and row.get("overlaps_with_another_fix") for row in b["results"])
+
+
+def test_fix_all_no_overlaps_for_independent_findings():
+    code = "import pickle\nx = pickle.loads(data)\ny = eval(other)\n"
+    r = client.post("/api/fix/all", json={"code": code, "filename": "a.py"})
+    b = r.json()
+    assert b["overlap_groups"] == []
+    assert not any(row.get("overlaps_with_another_fix") for row in b["results"])

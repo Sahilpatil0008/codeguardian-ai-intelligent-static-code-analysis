@@ -143,7 +143,7 @@ def _agent_repair(message, report, code, filename, selected=None) -> dict:
     if result.decision == "VERIFIED":
         return {
             "reply": (f"**Fix for {target['title']} (line {target['line']}) — ✅ VERIFIED**\n\n"
-                      f"{result.patch.description}\n"
+                      f"{result.description}\n"
                       f"Changed lines: {result.changed_lines}\n"
                       f"Security: {result.before['security']} → **{result.after['security']}**\n"
                       f"Bug probability: {result.before['bug_probability']:.0%} → **{result.after['bug_probability']:.0%}**\n\n"
