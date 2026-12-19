@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ListChecks, Sparkles } from 'lucide-react'
 import { useAppState } from '../state/AppStateContext.jsx'
@@ -14,8 +14,19 @@ import { FacetPanel } from '../components/issues/FacetPanel.jsx'
 import { IssueRow } from '../components/issues/IssueRow.jsx'
 import { IssueDetailPane } from '../components/issues/IssueDetailPane.jsx'
 import { filterIssues, sortIssues, groupIssues, EMPTY_FILTERS } from '../lib/issueFilters.js'
+import { windowedRange } from '../lib/virtualizeList.js'
 import { useMediaQuery } from '../state/useMediaQuery.js'
 import { useSettings } from '../state/useSettings.js'
+
+// Fixed row/header heights for the virtualized issue list - approximate
+// (IssueRow's title line truncates to one line; the metadata line can wrap
+// to two in rare cases with many badges) but close enough that windowing
+// never visibly misses rows, and bounds the DOM to tens of nodes instead of
+// however many thousand findings a repo-scale analysis can produce.
+const ISSUE_ROW_H = 56
+const GROUP_HEADER_H = 28
+const LIST_VIEWPORT_H = 640
+const EXPLAIN_DIALOG_CAP = 200
 
 const GROUP_LABELS = { file: 'File', rule: 'Rule', severity: 'Severity' }
 
@@ -61,6 +72,54 @@ export default function Issues() {
   const groups = useMemo(() => groupIssues(sorted, groupBy === 'none' ? null : groupBy), [sorted, groupBy])
 
   const keyOf = (r) => r.id || `${r.rule_id}:${r.line}`
+
+  // Virtualized issue list: flatten groups (header + rows) into one array of
+  // uniformly-typed slots with known heights, so a repo-scale analysis
+  // (the acceptance case is 1,888 findings) never mounts more than the
+  // handful of rows actually visible in the scrolled viewport.
+  const [listScrollTop, setListScrollTop] = useState(0)
+  const flatSlots = useMemo(() => {
+    const slots = []
+    for (const g of groups) {
+      if (g.key != null) {
+        slots.push({ type: 'header', key: `h:${g.key}`, label: `${GROUP_LABELS[groupBy] || groupBy}: ${g.key} (${g.rows.length})`, height: GROUP_HEADER_H })
+      }
+      for (const r of g.rows) slots.push({ type: 'row', key: keyOf(r), row: r, height: ISSUE_ROW_H })
+    }
+    return slots
+  }, [groups, groupBy])
+  const slotOffsets = useMemo(() => {
+    let acc = 0
+    return flatSlots.map((s) => { const o = acc; acc += s.height; return o })
+  }, [flatSlots])
+  const totalListHeight = flatSlots.length ? slotOffsets[slotOffsets.length - 1] + flatSlots[flatSlots.length - 1].height : 0
+  const findSlotIndex = (offset) => {
+    let lo = 0, hi = slotOffsets.length - 1, ans = 0
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (slotOffsets[mid] <= offset) { ans = mid; lo = mid + 1 } else hi = mid - 1
+    }
+    return ans
+  }
+  const SLOT_BUFFER = 6
+  const listStartIdx = flatSlots.length ? Math.max(0, findSlotIndex(listScrollTop) - SLOT_BUFFER) : 0
+  const listEndIdx = flatSlots.length ? Math.min(flatSlots.length, findSlotIndex(listScrollTop + LIST_VIEWPORT_H) + SLOT_BUFFER + 1) : 0
+  const visibleSlots = flatSlots.slice(listStartIdx, listEndIdx)
+  const listContainerRef = useRef(null)
+
+  // Keep the active row (moved via click or j/k) scrolled into the
+  // virtualized viewport - without this, j/k past the rendered window would
+  // silently do nothing visible, since the newly-active row isn't mounted.
+  useEffect(() => {
+    const idx = flatSlots.findIndex((s) => s.type === 'row' && s.key === activeKey)
+    if (idx === -1) return
+    const el = listContainerRef.current
+    if (!el) return
+    const offset = slotOffsets[idx]
+    if (offset < el.scrollTop) el.scrollTop = offset
+    else if (offset + ISSUE_ROW_H > el.scrollTop + LIST_VIEWPORT_H) el.scrollTop = offset + ISSUE_ROW_H - LIST_VIEWPORT_H
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKey])
   const activeIssue = sorted.find((r) => keyOf(r) === activeKey) || null
 
   useEffect(() => {
@@ -144,23 +203,29 @@ export default function Issues() {
           {sorted.length === 0 ? (
             <EmptyState icon={ListChecks} title="No issues match these filters" description="Try clearing a filter facet." />
           ) : (
-            groups.map((g) => (
-              <div key={g.key ?? 'all'}>
-                {g.key != null && (
-                  <div className="sticky top-0 bg-panel-2 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-dim">
-                    {GROUP_LABELS[groupBy] || groupBy}: {g.key} ({g.rows.length})
-                  </div>
-                )}
-                <div className="divide-y divide-border">
-                  {g.rows.map((r) => (
-                    <IssueRow key={keyOf(r)} issue={r} active={keyOf(r) === activeKey} onSelect={() => setActiveKey(keyOf(r))} />
+            <div
+              ref={listContainerRef}
+              className="issues-virtual-list overflow-y-auto"
+              style={{ maxHeight: LIST_VIEWPORT_H }}
+              onScroll={(e) => setListScrollTop(e.currentTarget.scrollTop)}
+            >
+              <div style={{ height: totalListHeight, position: 'relative' }}>
+                <div style={{ position: 'absolute', top: listStartIdx < flatSlots.length ? slotOffsets[listStartIdx] : 0, left: 0, right: 0 }}>
+                  {visibleSlots.map((slot) => slot.type === 'header' ? (
+                    <div key={slot.key} className="bg-panel-2 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-dim" style={{ height: slot.height }}>
+                      {slot.label}
+                    </div>
+                  ) : (
+                    <div key={slot.key} className="border-b border-border" style={{ height: slot.height }}>
+                      <IssueRow issue={slot.row} active={slot.key === activeKey} onSelect={() => setActiveKey(slot.key)} />
+                    </div>
                   ))}
                 </div>
               </div>
-            ))
+            </div>
           )}
           <p className="flex items-center gap-1 px-3 py-2 text-[11px] text-dim">
-            Keyboard: <Kbd>j</Kbd>/<Kbd>k</Kbd> to move, click a row to open it.
+            Keyboard: <Kbd>j</Kbd>/<Kbd>k</Kbd> to move, click a row to open it. {sorted.length} issue(s) total.
           </p>
         </div>
 
@@ -189,12 +254,17 @@ export default function Issues() {
 
       <Dialog open={explainOpen} onClose={() => setExplainOpen(false)} title={`Explain ${filtered.length} issue(s)`}>
         <div className="max-h-96 space-y-3 overflow-y-auto">
-          {filtered.map((f) => (
+          {filtered.slice(0, EXPLAIN_DIALOG_CAP).map((f) => (
             <div key={keyOf(f)} className="border-b border-border pb-2 last:border-0">
               <div className="text-sm font-semibold text-text">{f.title} <span className="font-mono text-xs text-dim">{f.rule_id}</span></div>
               <p className="mt-0.5 text-xs text-muted">{f.explanation}</p>
             </div>
           ))}
+          {filtered.length > EXPLAIN_DIALOG_CAP && (
+            <p className="text-xs text-dim">
+              …and {filtered.length - EXPLAIN_DIALOG_CAP} more. Narrow the filters above to explain the rest.
+            </p>
+          )}
         </div>
       </Dialog>
     </div>

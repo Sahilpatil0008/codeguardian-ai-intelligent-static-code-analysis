@@ -74,6 +74,7 @@ export default function Analyze() {
           findings={isStale ? [] : (runtimeFinding ? [runtimeFinding, ...(report?.findings || [])] : (report?.findings || []))}
           activeFindingId={activeFindingId}
           jumpToLine={jumpLine}
+          coverage={report?.large_file ? { total: report.large_file.total_lines, chunks: report.large_file.chunks } : null}
           onExplain={(f) => setDetail({ issue: f, tab: 'why' })}
           onSuggestFix={(f) => setDetail({ issue: f, tab: 'activity' })}
         />

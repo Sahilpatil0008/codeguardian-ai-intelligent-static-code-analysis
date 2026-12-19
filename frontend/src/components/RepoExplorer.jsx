@@ -4,6 +4,7 @@ import Editor from './Editor.jsx'
 import FixPanel from './FixPanel.jsx'
 import { Drawer } from './ui/Drawer.jsx'
 import { IssueDetailPane } from './issues/IssueDetailPane.jsx'
+import { windowedRange } from '../lib/virtualizeList.js'
 
 /* ------------------------------------------------------------------ */
 /* Repository area — rebuilt: collapsible tree, search, classification,*/
@@ -135,14 +136,30 @@ function isAnalyzableSource(path = '') {
 
 /* ------------------------------------------------------------------ */
 
+// Above this many tree nodes, auto-expanding every directory would flatten
+// a huge repo's ENTIRE tree open on first render - hundreds or thousands of
+// DOM rows before the user has asked for any of them. Bounded below this,
+// the old "expand everything with files" behaviour still applies (nice for
+// a typical small repo - the structure is visible immediately).
+const AUTO_EXPAND_NODE_LIMIT = 400
+
+function countNodes(node) {
+  let n = 0
+  for (const child of node.children || []) {
+    n += 1
+    if (!child.file) n += countNodes(child)
+  }
+  return n
+}
+
 function collectDefaultExpanded(tree) {
   const expanded = new Set()
+  const small = countNodes(tree) <= AUTO_EXPAND_NODE_LIMIT
   const walk = (node, path, depth) => {
     for (const child of node.children || []) {
       if (!child.file) {
         const p = path + child.name + '/'
-        const hasFindings = (child.children || []).some((x) => x.file)
-        if (depth === 0 || hasRiskyDescendant(child)) expanded.add(p)
+        if (depth === 0 || (small && hasRiskyDescendant(child))) expanded.add(p)
         walk(child, p, depth + 1)
       }
     }
@@ -151,6 +168,38 @@ function collectDefaultExpanded(tree) {
     (node.children || []).some((c) => c.file) // simplified: expand dirs containing files
   walk(tree, '', 0)
   return expanded
+}
+
+/** Flattens the tree into one row per VISIBLE node (respecting `expanded`
+ * and the search filter) - the input a virtualized list renders, instead
+ * of a fully-materialized recursive JSX tree. A directory with no matching
+ * descendant is dropped entirely while filtering, same as before. */
+function nodeHasMatch(node, matches) {
+  for (const c of node.children || []) {
+    if (c.file) { if (matches(c.path)) return true }
+    else if (nodeHasMatch(c, matches)) return true
+  }
+  return false
+}
+
+function flattenVisibleRows(tree, expanded, query, matches) {
+  const rows = []
+  const filtering = !!query.trim()
+  const walk = (node, path, depth) => {
+    for (const child of node.children || []) {
+      if (child.file) {
+        if (!matches(child.path)) continue
+        rows.push({ type: 'file', node: child, path: child.path, depth })
+      } else {
+        const p = path + child.name + '/'
+        if (filtering && !nodeHasMatch(child, matches)) continue
+        rows.push({ type: 'dir', node: child, path: p, depth })
+        if (expanded.has(p) || filtering) walk(child, p, depth + 1)
+      }
+    }
+  }
+  walk(tree, '', 0)
+  return rows
 }
 
 /** Repository explorer: searchable collapsible tree + rich file viewer.
@@ -297,42 +346,51 @@ export function RepoExplorer({ repo, jumpToPath }) {
 
   const matches = (path) => !query.trim() || path.toLowerCase().includes(query.trim().toLowerCase())
 
-  const renderNode = (node, path, depth) => {
-    if (node.file) {
-      if (!matches(node.path)) return null
+  // Virtualized tree: flatten to one row per VISIBLE node, then render only
+  // the rows intersecting the scrolled viewport (+ a small buffer) - a repo
+  // with thousands of files never materializes more than a few dozen DOM
+  // rows at once, regardless of how many files or how deep the tree is.
+  const TREE_ROW_H = 24
+  const TREE_VIEWPORT_H = 430   // matches .rt-scroll's max-height in styles.css
+  const TREE_BUFFER = 10
+  const [treeScrollTop, setTreeScrollTop] = useState(0)
+
+  const flatRows = useMemo(
+    () => flattenVisibleRows(repo.tree || { children: [] }, expanded, query, matches),
+    [repo.tree, expanded, query]
+  )
+  const [treeStartIdx, treeEndIdx] = windowedRange(flatRows.length, TREE_ROW_H, TREE_VIEWPORT_H, treeScrollTop, TREE_BUFFER)
+  const treeVisibleRows = flatRows.slice(treeStartIdx, treeEndIdx)
+
+  const renderRow = (row) => {
+    const { type, node, path, depth } = row
+    if (type === 'file') {
       const meta = metaForPath(node.path)
       const cls = classify[node.path]
       const bad = (meta.counts?.total || 0) > 0
-      const type = TYPE_OF(cls)
+      const kind = TYPE_OF(cls)
       const status = statusOf(node.path)
       const [dotColor] = STATUS_META[status] || STATUS_META.UNSUPPORTED
       return (
         <div key={node.path}
              className={`rt-file ${bad ? 'bad' : ''} ${cls !== 'source' ? 'dim' : ''} ${selected?.file === node.path ? 'sel' : ''}`}
-             style={{ paddingLeft: 10 + depth * 15 }}
+             style={{ paddingLeft: 10 + depth * 15, height: TREE_ROW_H }}
              onClick={() => open(meta, node.path)}>
           <span className="rt-status-dot" title={STATUS_META[status]?.[1] || status} style={{ background: dotColor }} />
-          <span className="rt-type" style={{ color: TYPE_COLOR[type] }}>{type}</span>
+          <span className="rt-type" style={{ color: TYPE_COLOR[kind] }}>{kind}</span>
           <span className="rt-name">{node.name}</span>
           {bad && <span className="rt-badge">{meta.counts.total}</span>}
           {cls !== 'source' && <span className="rt-why">{cls}</span>}
         </div>
       )
     }
-    const p = path + node.name + '/'
-    const kids = (node.children || []).filter((c) => (c.file ? matches(c.path) : true))
-    if (query.trim() && !kids.length && !node.children?.some?.((c) => c.file && matches(c.path))) return null
-    const isOpen = expanded.has(p) || !!query.trim()
+    const isOpen = expanded.has(path) || !!query.trim()
     return (
-      <div key={p}>
-        <div className={`rt-dir ${isOpen ? 'open' : ''}`} style={{ paddingLeft: 10 + depth * 15 }}
-             onClick={() => toggle(p)}>
-          <span className="rt-chev">▸</span>
-          <span className="rt-name">{node.name}</span>
-        </div>
-        <div className={`rt-children ${isOpen ? '' : 'closed'}`}>
-          <div>{kids.map((c) => renderNode(c, p, depth + 1))}</div>
-        </div>
+      <div key={path} className={`rt-dir ${isOpen ? 'open' : ''}`}
+           style={{ paddingLeft: 10 + depth * 15, height: TREE_ROW_H }}
+           onClick={() => toggle(path)}>
+        <span className="rt-chev">▸</span>
+        <span className="rt-name">{node.name}</span>
       </div>
     )
   }
@@ -354,8 +412,16 @@ export function RepoExplorer({ repo, jumpToPath }) {
             <input value={query} onChange={(e) => setQuery(e.target.value)}
                    placeholder="Filter files…" spellCheck={false} />
           </div>
-          <div className="rt-scroll">
-            {(repo.tree?.children || []).map((c) => renderNode(c, '', 0))}
+          <div className="rt-scroll" onScroll={(e) => setTreeScrollTop(e.currentTarget.scrollTop)}>
+            {flatRows.length === 0 ? (
+              <div className="rex-note">No files match.</div>
+            ) : (
+              <div style={{ height: flatRows.length * TREE_ROW_H, position: 'relative' }}>
+                <div style={{ position: 'absolute', top: treeStartIdx * TREE_ROW_H, left: 0, right: 0 }}>
+                  {treeVisibleRows.map(renderRow)}
+                </div>
+              </div>
+            )}
           </div>
           {risky.length > 0 && (
             <div className="rt-risky">

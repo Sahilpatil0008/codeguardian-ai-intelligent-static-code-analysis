@@ -31,7 +31,7 @@ const SEV_COLOR = { critical: '#f28b8b', high: '#efa868', medium: '#e9c96b', low
 
 export default function Editor({
   code, onChange, findings = [], activeFindingId, jumpToLine, filename, language,
-  readOnly = false, onExplain, onSuggestFix, height = 560,
+  readOnly = false, onExplain, onSuggestFix, height = 560, coverage,
 }) {
   const editorRef = useRef(null)
   const monacoRef = useRef(null)
@@ -43,6 +43,9 @@ export default function Editor({
   const activeRef = useRef(activeFindingId)
   const zoneIdsRef = useRef(new Map())   // key -> Monaco view zone id
   const zoneNodesRef = useRef(new Map()) // key -> DOM node portaled into
+  const rulerDecorationsRef = useRef(null)    // all findings, ruler-only (cheap at any count)
+  const visibleDecorationsRef = useRef(null)  // viewport + buffer only (the expensive per-line styling)
+  const rafRef = useRef(null)
   const { theme } = useThemeContext()
   findingsRef.current = findings
   activeRef.current = activeFindingId
@@ -77,6 +80,17 @@ export default function Editor({
         const key = keyOf(f)
         next.has(key) ? next.delete(key) : next.add(key)
         return next
+      })
+    })
+    // Lazy decorations: re-apply (rAF-throttled) whenever the visible range
+    // changes, so scrolling through a file with thousands of findings never
+    // has to recompute/re-render decorations for findings nowhere near the
+    // viewport. See applyVisibleDecorationsRef below.
+    editor.onDidScrollChange(() => {
+      if (rafRef.current) return
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null
+        applyVisibleDecorationsRef.current?.()
       })
     })
   }
@@ -118,23 +132,49 @@ export default function Editor({
     })
   }
 
-  // findings -> decorations (line tint, gutter colour bar, glyph-margin icon)
-  useEffect(() => {
+  // Lazy decorations (findings can number in the thousands on a repo-scale
+  // analysis): two separate decoration collections instead of one.
+  //   - ruler: EVERY finding, but only a cheap overview-ruler mark (no glyph,
+  //     no hover text, no line class) - this is what keeps the "bird's eye"
+  //     view of issue density down the whole file, at any finding count.
+  //   - visible: the expensive per-line styling (tint, gutter glyph, hover
+  //     markdown), computed only for findings within the current viewport
+  //     (+ a buffer) - recomputed on scroll, never on the full set.
+  // No finding is ever dropped/truncated (unlike the old `.slice(0, 300)`) -
+  // every finding gets its ruler mark; only the expensive styling is lazy.
+  const DECORATION_LINE_BUFFER = 150
+
+  const applyVisibleDecorations = () => {
     const editor = editorRef.current, monaco = monacoRef.current
     if (!editor || !monaco) return
     const model = editor.getModel()
     if (!model) return
-    const decos = findingsRef.current.slice(0, 300).map((f) => ({
+
+    const rulerDecos = findingsRef.current.map((f) => ({
       range: new monaco.Range(f.line, 1, f.end_line || f.line, 1),
-      options: {
-        isWholeLine: true,
-        className: SEV_CLASS[f.severity] || 'mc-medium',
-        glyphMarginHoverMessage: { value: `**${(f.severity || '').toUpperCase()}** ${f.title} (${f.cwe || f.rule_id}) — click to review` },
-        glyphMarginClassName: `mc-glyph-dot mc-glyph-${f.severity}`,
-        linesDecorationsClassName: `mc-line-${f.severity}`,
-        overviewRuler: { color: SEV_COLOR[f.severity] || '#e9c96b', position: 4 },
-      },
+      options: { overviewRuler: { color: SEV_COLOR[f.severity] || '#e9c96b', position: 4 } },
     }))
+    if (!rulerDecorationsRef.current) rulerDecorationsRef.current = editor.createDecorationsCollection(rulerDecos)
+    else rulerDecorationsRef.current.set(rulerDecos)
+
+    const visibleRanges = editor.getVisibleRanges()
+    const top = visibleRanges.length ? Math.max(1, visibleRanges[0].startLineNumber - DECORATION_LINE_BUFFER) : 1
+    const bottom = visibleRanges.length
+      ? Math.min(model.getLineCount(), visibleRanges[visibleRanges.length - 1].endLineNumber + DECORATION_LINE_BUFFER)
+      : model.getLineCount()
+
+    const decos = findingsRef.current
+      .filter((f) => f.line >= top && f.line <= bottom)
+      .map((f) => ({
+        range: new monaco.Range(f.line, 1, f.end_line || f.line, 1),
+        options: {
+          isWholeLine: true,
+          className: SEV_CLASS[f.severity] || 'mc-medium',
+          glyphMarginHoverMessage: { value: `**${(f.severity || '').toUpperCase()}** ${f.title} (${f.cwe || f.rule_id}) — click to review` },
+          glyphMarginClassName: `mc-glyph-dot mc-glyph-${f.severity}`,
+          linesDecorationsClassName: `mc-line-${f.severity}`,
+        },
+      }))
     const active = findingsRef.current.find((f) => f.rule_id + f.line === activeRef.current)
     if (active) {
       decos.push({
@@ -142,8 +182,17 @@ export default function Editor({
         options: { isWholeLine: true, className: 'mc-active', linesDecorationsClassName: 'mc-line-active' },
       })
     }
-    editor.createDecorationsCollection(decos)
+    if (!visibleDecorationsRef.current) visibleDecorationsRef.current = editor.createDecorationsCollection(decos)
+    else visibleDecorationsRef.current.set(decos)
+  }
+  const applyVisibleDecorationsRef = useRef(applyVisibleDecorations)
+  applyVisibleDecorationsRef.current = applyVisibleDecorations
+
+  useEffect(() => {
+    applyVisibleDecorationsRef.current?.()
   }, [findings, activeFindingId, mounted])
+
+  useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }, [])
 
   // open review cards -> Monaco view zones (real reflowing space, not an overlay)
   useEffect(() => {
@@ -264,7 +313,10 @@ export default function Editor({
         }}
       />
       {bigFile && (
-        <div className="bigfile-note">{lineCount.toLocaleString()} lines · virtualized rendering</div>
+        <div className="bigfile-note">
+          {lineCount.toLocaleString()} lines · virtualized rendering
+          {coverage && ` · ✓ 100% analyzed (chunked, ${coverage.chunks} chunk${coverage.chunks === 1 ? '' : 's'})`}
+        </div>
       )}
     </div>
   )

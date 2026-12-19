@@ -114,3 +114,59 @@ describe('RepoExplorer - Generate Fix is real, not a disabled placeholder', () =
     expect(genBtn).toBeEnabled()
   })
 })
+
+describe('RepoExplorer - virtualized file tree (large repos)', () => {
+  function hugeRepo(fileCount = 3000) {
+    const children = Array.from({ length: fileCount }, (_, i) => ({
+      name: `file_${i}.py`, path: `src/file_${i}.py`, file: true,
+    }))
+    return baseRepo({
+      files_discovered: fileCount,
+      tree: { children: [{ name: 'src', children }] },
+      files: [],
+      file_classification: Object.fromEntries(children.map((c) => [c.path, 'source'])),
+      file_status: Object.fromEntries(children.map((c) => [c.path, { status: 'AVAILABLE', reason: 'source', content_available: true }])),
+    })
+  }
+
+  it('renders only a small bounded number of tree rows for 3,000 files, not all of them', () => {
+    const { container } = renderExplorer({ repo: hugeRepo(3000) })
+    // "src" directory auto-expanded at depth 0, so files are visible rows
+    const rows = container.querySelectorAll('.rt-file, .rt-dir')
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.length).toBeLessThan(80)   // viewport (430px / 24px row) + buffer, nowhere near 3000
+  })
+
+  it('scrolling the tree reveals different files further down the list', () => {
+    const { container } = renderExplorer({ repo: hugeRepo(3000) })
+    const scrollEl = container.querySelector('.rt-scroll')
+    expect(screen.queryByText('file_2500.py')).not.toBeInTheDocument()
+
+    fireEvent.scroll(scrollEl, { target: { scrollTop: 2500 * 24 } })
+    expect(screen.getByText('file_2500.py')).toBeInTheDocument()
+    expect(screen.queryByText('file_0.py')).not.toBeInTheDocument()
+  })
+
+  it('a file deep in a virtualized tree still opens correctly once scrolled into view', async () => {
+    fetchRepoFile.mockResolvedValue('x = 1\n')
+    const { container } = renderExplorer({ repo: hugeRepo(3000) })
+    const scrollEl = container.querySelector('.rt-scroll')
+    fireEvent.scroll(scrollEl, { target: { scrollTop: 1000 * 24 } })
+
+    fireEvent.click(screen.getByText('file_1000.py'))
+    await waitFor(() => expect(fetchRepoFile).toHaveBeenCalledWith(7, 'src/file_1000.py'))
+  })
+
+  it('does not auto-expand every directory in a large tree by default (only depth 0)', () => {
+    const children = Array.from({ length: 50 }, (_, i) => ({ name: `f${i}.py`, path: `a/b/f${i}.py`, file: true }))
+    // 3 nested directory levels with enough total nodes to exceed AUTO_EXPAND_NODE_LIMIT
+    const manyDirs = Array.from({ length: 20 }, (_, d) => ({
+      name: `pkg${d}`, children: Array.from({ length: 30 }, (_, i) => ({ name: `m${i}.py`, path: `pkg${d}/m${i}.py`, file: true })),
+    }))
+    const repo = baseRepo({ tree: { children: [{ name: 'a', children: [{ name: 'b', children }] }, ...manyDirs] } })
+    render(<ShellProvider><RepoExplorer repo={repo} /></ShellProvider>)
+    // depth-0 dirs ("a", "pkg0"..) show; depth>0 dirs ("b") do not auto-expand
+    expect(screen.getByText('a')).toBeInTheDocument()
+    expect(screen.queryByText('f0.py')).not.toBeInTheDocument()
+  })
+})
