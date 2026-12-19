@@ -80,9 +80,16 @@ def test_c_hotspots_uses_injected_predict_fn():
 # ------------------------------------------------------------- predictor routing
 
 def _write_fake_c_model(models_dir, predict_proba_value: float = 0.8):
-    """A tiny, fast, deterministic fixture model - NOT trained on real data."""
-    c_dir = models_dir / "c"
+    """A tiny, fast, deterministic fixture model - NOT trained on real data.
+    Written into the registry's versioned layout (app/models/<lang>/<version>/)
+    so the fixture exercises the exact same loading path production uses."""
+    c_dir = models_dir / "c" / "v1"
     c_dir.mkdir(parents=True)
+    (models_dir / "registry.json").write_text(json.dumps({
+        "python": {"active": None, "versions": []},
+        "c": {"active": "v1", "versions": ["v1"]},
+        "javascript": {"active": None, "versions": []},
+    }))
 
     X = np.zeros((4, len(FEATURE_ORDER)))
     y = np.array([0, 0, 1, 1])
@@ -112,7 +119,8 @@ def fake_c_predictor(tmp_path, monkeypatch):
 
 @pytest.fixture
 def no_c_model_predictor(tmp_path, monkeypatch):
-    """An empty MODELS_DIR - simulates a fresh clone before training ever ran."""
+    """An empty MODELS_DIR (no registry.json at all) - simulates a fresh
+    clone before training ever ran."""
     monkeypatch.setattr(predictor_mod, "MODELS_DIR", tmp_path)
     return Predictor()
 
@@ -159,7 +167,7 @@ def test_model_info_endpoint_exposes_languages_structure():
     body = r.json()
     assert "languages" in body
     assert "python" in body["languages"] and "c" in body["languages"]
-    assert body["languages"]["python"]["data_source"] == "synthetic bug-injection data (see app/ml/dataset.py)"
+    assert "synthetic bug-injection data" in body["languages"]["python"]["data_source"]
     assert isinstance(body["languages"]["c"]["available"], bool)
 
 

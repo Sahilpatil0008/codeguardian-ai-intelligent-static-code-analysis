@@ -1,0 +1,15 @@
+{
+  "_comment": "Pins which version directory under each language is actually loaded at runtime. app/ml/predictor.py reads this file - it never hardcodes a version string. To roll back, change 'active' here and restart; nothing else needs to change.",
+  "python": {
+    "active": "v1_synthetic",
+    "versions": ["v1_synthetic"]
+  },
+  "javascript": {
+    "active": null,
+    "versions": []
+  },
+  "c": {
+    "active": "v1",
+    "versions": ["v1"]
+  }
+}

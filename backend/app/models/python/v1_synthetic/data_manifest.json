@@ -1,0 +1,23 @@
+{
+  "dataset_name": "self-supervised synthetic bug-injection corpus (not real-world vulnerability data)",
+  "dataset_citation": null,
+  "dataset_version": "generated at train time by app/ml/dataset.py - not a fixed external release, regenerating with the same seed reproduces the same corpus",
+  "licence": "n/a - entirely generated from this repo's own seed functions (app/ml/dataset.py SEEDS)",
+  "source_urls": [],
+  "prep_script": "app/ml/dataset.py (build_dataset)",
+  "processed_file": null,
+  "processed_file_sha256": null,
+  "row_counts": {
+    "total": 526,
+    "buggy": 338,
+    "clean": 188,
+    "train": 420,
+    "test": 106
+  },
+  "split_method": "random stratified train_test_split (test_size=0.2) - NOT grouped, because the synthetic generator has no project/repo concept to group by. This is weaker leakage protection than the real-data models (c/v1) use, and is one of the reasons this model stays labelled synthetic rather than production-grade.",
+  "seed": 42,
+  "code_commit_at_training": "unknown - trained before this registry/manifest existed",
+  "code_commit_at_manifest_write": "d894aec3d5f1214ea1ef2aafa7cdad35c22db214",
+  "training_script": "app/ml/train_python.py",
+  "training_command": "python -m app.ml.train --lang python"
+}

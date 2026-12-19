@@ -1,110 +1,50 @@
 """
-CodeGuardian AI - XGBoost bug-prediction model training.
+CodeGuardian AI - unified training CLI (Phase 7).
 
-Trains a gradient-boosted ensemble on function-level AST features
-(self-supervised bug-injection dataset, see dataset.py).
+A single reproducible entrypoint for every language's model, with a fixed
+seed and a fast --smoke mode that never touches the production model
+artifacts (every trainer writes smoke output to its own `_smoke_test`
+sibling directory - see each module for the exact path).
 
-Outputs (to app/models/):
-  * xgb_model.json        - trained booster
-  * metrics.json          - train/test metrics for the dashboard
-  * feature_order.json    - canonical feature order used at inference
-  * feature_importance.json
+Usage:
+  python -m app.ml.train --lang python                        # synthetic bug-injection data (current production model)
+  python -m app.ml.train --lang python --dataset cvefixes      # real data (Phase 7b - raises until trained)
+  python -m app.ml.train --lang javascript                     # real data (Phase 7b - raises until trained; JS has no synthetic fallback trainer)
+  python -m app.ml.train --lang c                               # real data (DiverseVul, already trained - this re-runs it)
+  python -m app.ml.train --lang <any> --smoke                   # <60s pipeline sanity check, writes to a separate dir
+  python -m app.ml.train --lang <any> --seed 7                  # reproducible with a different seed
 
-Run:  python -m app.ml.train
+This module only parses arguments and delegates - the actual training
+logic lives in train_python.py / train_cvefixes.py / train_c.py, each
+independently runnable too (`python -m app.ml.train_c`, etc.) for anyone
+following this repo's history before this dispatcher existed.
 """
 from __future__ import annotations
 
-import json
-import time
-from pathlib import Path
-
-import numpy as np
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix
-from sklearn.model_selection import train_test_split
-import xgboost as xgb
-
-from .dataset import build_dataset
-
-MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
-FEATURE_EXCLUDE = {"n_lines"}  # avoid overfitting to snippet length? keep it, actually useful. (kept minimal)
+import argparse
 
 
-def get_feature_order(rows: list[dict]) -> list[str]:
-    keys: list[str] = []
-    for r in rows:
-        for k in r:
-            if k not in keys:
-                keys.append(k)
-    return sorted(keys)
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--lang", required=True, choices=["python", "javascript", "c"])
+    ap.add_argument("--dataset", default=None, choices=[None, "synthetic", "cvefixes", "diversevul"],
+                    help="python: 'synthetic' (default) or 'cvefixes'. javascript/c always use their "
+                         "real dataset - this flag is accepted for them only as a no-op for symmetry.")
+    ap.add_argument("--smoke", action="store_true", help="<60s pipeline sanity check; never overwrites the production model.")
+    ap.add_argument("--cap", type=int, default=None, help="Cap rows used (c only, passed through to train_c.py).")
+    ap.add_argument("--seed", type=int, default=42)
+    args = ap.parse_args()
 
-
-def train(verbose: bool = True) -> dict:
-    t0 = time.time()
-    rows, labels, meta = build_dataset()
-    feature_order = get_feature_order(rows)
-    X = np.array([[float(r.get(k, 0.0)) for k in feature_order] for r in rows])
-    y = np.array(labels)
-
-    X_tr, X_te, y_tr, y_te = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
-
-    model = xgb.XGBClassifier(
-        n_estimators=700,
-        max_depth=6,
-        learning_rate=0.05,
-        subsample=0.85,
-        colsample_bytree=0.85,
-        min_child_weight=1,
-        reg_lambda=0.8,
-        eval_metric="logloss",
-        random_state=42,
-    )
-    model.fit(X_tr, y_tr)
-
-    def _metrics(yy, pp, proba):
-        return {
-            "accuracy": round(float(accuracy_score(yy, pp)), 4),
-            "precision": round(float(precision_score(yy, pp, zero_division=0)), 4),
-            "recall": round(float(recall_score(yy, pp, zero_division=0)), 4),
-            "f1": round(float(f1_score(yy, pp, zero_division=0)), 4),
-            "auc": round(float(roc_auc_score(yy, proba)), 4),
-            "confusion_matrix": confusion_matrix(yy, pp).tolist(),
-            "samples": int(len(yy)),
-        }
-
-    test_metrics = _metrics(y_te, model.predict(X_te), model.predict_proba(X_te)[:, 1])
-    train_metrics = _metrics(y_tr, model.predict(X_tr), model.predict_proba(X_tr)[:, 1])
-
-    importance = model.feature_importances_
-    ranked = sorted(zip(feature_order, importance.tolist()), key=lambda kv: -kv[1])
-    feature_importance = [{"feature": k, "importance": round(v, 5)} for k, v in ranked[:20]]
-
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    model.save_model(str(MODELS_DIR / "xgb_model.json"))
-    (MODELS_DIR / "feature_order.json").write_text(json.dumps(feature_order))
-    (MODELS_DIR / "feature_importance.json").write_text(json.dumps(feature_importance, indent=2))
-
-    report = {
-        "model": "XGBoost (gradient boosted trees)",
-        "task": "function-level bug prediction",
-        "dataset": {
-            "total": len(rows),
-            "buggy": int(sum(labels)),
-            "clean": int(len(labels) - sum(labels)),
-            "generator": "self-supervised bug injection (see app/ml/dataset.py)",
-        },
-        "features": len(feature_order),
-        "train": train_metrics,
-        "test": test_metrics,
-        "feature_importance": feature_importance,
-        "training_seconds": round(time.time() - t0, 2),
-    }
-    (MODELS_DIR / "metrics.json").write_text(json.dumps(report, indent=2))
-
-    if verbose:
-        print(json.dumps({k: v for k, v in report.items() if k != "feature_importance"}, indent=2))
-        print("top features:", [f["feature"] for f in feature_importance[:8]])
-    return report
+    if args.lang == "c":
+        from . import train_c
+        train_c.train(smoke=args.smoke, cap=args.cap, seed=args.seed)
+    elif args.lang == "python" and args.dataset in (None, "synthetic"):
+        from . import train_python
+        train_python.train(smoke=args.smoke, seed=args.seed)
+    else:
+        from . import train_cvefixes
+        train_cvefixes.train(args.lang, smoke=args.smoke, seed=args.seed)
 
 
 if __name__ == "__main__":
-    train()
+    main()

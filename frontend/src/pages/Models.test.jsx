@@ -33,6 +33,7 @@ const { MODEL_INFO, LANGUAGES } = vi.hoisted(() => {
       },
       c: {
         name: 'Logistic Regression over Tree-sitter AST features (calibrated)',
+        version: 'v1',
         available: true,
         data_source: 'DiverseVul (real open-source C/C++ vulnerability fix commits)',
         metrics: {
@@ -107,6 +108,12 @@ describe('Models page - base rate and real metrics', () => {
     expect(accIdx).toBeGreaterThan(-1)
     expect(rocIdx).toBeGreaterThan(-1)
     expect(accIdx).toBeGreaterThan(rocIdx)
+  })
+
+  it('shows the real model version pinned by the registry', async () => {
+    render(<Models />)
+    await waitFor(() => expect(screen.getByText('Language coverage')).toBeInTheDocument())
+    expect(screen.getByText('version: v1')).toBeInTheDocument()
   })
 
   it('labels each language honestly: real model vs heuristic', async () => {

@@ -36,6 +36,7 @@ from ..analysis.large_file import analyze_large_file_chunked
 from ..analysis.verify_fix import generate_and_verify, report_language
 from ..analysis.patch_model import DeterministicProposer, extract_local_context, find_overlapping
 from ..core.languages import PACKS
+from ..core import monitoring
 from ..ml.predictor import Predictor
 from ..samples import SAMPLES
 from .chat import respond as chat_respond
@@ -135,6 +136,33 @@ def health():
         "service": "codeguardian-ai",
         "version": "2.0",
         "model_loaded": _predictor.available,
+    }
+
+
+@router.get("/health/ready")
+def health_ready():
+    """Readiness probe: actually attempts to load (or confirm already-loaded)
+    every registered model, rather than just reporting the load that
+    happened at process startup - catches a model file that went missing
+    or got corrupted on disk after boot, not just before it. Never a hard
+    500: a language whose model fails to load is reported as such, with
+    the heuristic fallback it'll actually serve, since a readiness probe
+    failing the whole process over an optional model is worse than serving
+    degraded-but-honest predictions."""
+    from ..ml.predictor import Predictor
+    probe = Predictor()
+    checks = {
+        "python": {"loaded": probe.available, "version": probe.python_version,
+                  "fallback": None if probe.available else "heuristic"},
+        "c": {"loaded": probe.c_available, "version": probe.c_version,
+             "fallback": None if probe.c_available else "heuristic"},
+        "javascript": {"loaded": probe.js_available, "version": probe.js_version,
+                       "fallback": None if probe.js_available else "heuristic"},
+    }
+    return {
+        "status": "ready",
+        "models": checks,
+        "monitoring": monitoring.summarize(),
     }
 
 
@@ -606,10 +634,21 @@ def samples():
     return {"samples": SAMPLES}
 
 
+ML_SIGNAL_NOTE = "ML signal, not proof of a bug - a high score means structurally similar to past vulnerable/buggy code, not a guaranteed finding."
+
+
+def _base_rate(dataset: dict) -> float | None:
+    total = dataset.get("total")
+    positives = dataset.get("vulnerable", dataset.get("buggy"))
+    if not total:
+        return None
+    return round(positives / total, 4) if positives is not None else None
+
+
 @router.get("/model/info")
 def model_info():
     comparison = None
-    comp_path = Path(__file__).resolve().parent.parent / "models" / "comparison.json"
+    comp_path = Path(__file__).resolve().parent.parent / "models" / "python" / "v1_synthetic" / "comparison.json"
     if comp_path.exists():
         try:
             comparison = json.loads(comp_path.read_text())
@@ -618,32 +657,64 @@ def model_info():
 
     python_card = {
         "name": "XGBoost (gradient boosted trees) over Tree-sitter AST features",
+        "version": _predictor.python_version,
         "available": _predictor.available,
-        "data_source": "synthetic bug-injection data (see app/ml/dataset.py)",
+        "data_source": "synthetic bug-injection data (see app/ml/dataset.py) - NOT real-world vulnerability data",
+        "base_rate": _base_rate(_predictor.metrics.get("dataset", {})),
+        "roc_auc": _predictor.metrics.get("test", {}).get("auc"),
+        "pr_auc": None,   # not computed for this model - see Phase 7's honest-metrics note below
         "metrics": _predictor.metrics,
         "feature_importance": _predictor.importance,
         "comparison": comparison,
+        "note": ML_SIGNAL_NOTE,
     }
     c_card = {
         "name": (f"{_predictor.c_metrics.get('model', 'ML model')} over Tree-sitter AST features (calibrated)"
                 if _predictor.c_available else
                 "Heuristic structural scoring + Tree-sitter AST (no trained model loaded)"),
+        "version": _predictor.c_version,
         "available": _predictor.c_available,
         "data_source": ("DiverseVul (real open-source C/C++ vulnerability fix commits)"
                         if _predictor.c_available else None),
+        "base_rate": _base_rate(_predictor.c_metrics.get("dataset", {})),
+        "roc_auc": _predictor.c_metrics.get("test", {}).get("roc_auc"),
+        "pr_auc": _predictor.c_metrics.get("test", {}).get("pr_auc"),
         "metrics": _predictor.c_metrics,
         "feature_importance": _predictor.c_metrics.get("feature_importance", []),
         "comparison": None,
+        "note": ML_SIGNAL_NOTE,
+    }
+    js_card = {
+        "name": ("Heuristic structural scoring + Tree-sitter AST (no trained model yet - "
+                "real-data training pending, see docs/ML.md Phase 7b)"
+                if not _predictor.js_available else
+                f"{_predictor.js_metrics.get('model', 'ML model')} over Tree-sitter AST features (calibrated)"),
+        "version": _predictor.js_version,
+        "available": True,
+        "data_source": ("CVEfixes (real open-source JavaScript vulnerability fix commits)"
+                        if _predictor.js_available else None),
+        "base_rate": _base_rate(_predictor.js_metrics.get("dataset", {})),
+        "roc_auc": _predictor.js_metrics.get("test", {}).get("roc_auc"),
+        "pr_auc": _predictor.js_metrics.get("test", {}).get("pr_auc"),
+        "metrics": _predictor.js_metrics,
+        "feature_importance": _predictor.js_metrics.get("feature_importance", []),
+        "comparison": None,
+        "note": ML_SIGNAL_NOTE,
     }
     heuristic_card = {
         "name": "Heuristic structural scoring + Tree-sitter AST (no trained model for this language)",
+        "version": None,
         "available": True,
         "data_source": None,
+        "base_rate": None,
+        "roc_auc": None,
+        "pr_auc": None,
         "metrics": {},
         "feature_importance": [],
         "comparison": None,
+        "note": ML_SIGNAL_NOTE,
     }
-    languages = {"python": python_card, "c": c_card}
+    languages = {"python": python_card, "c": c_card, "javascript": js_card}
     for p in PACKS.values():
         if p.name not in languages:
             languages[p.name] = heuristic_card

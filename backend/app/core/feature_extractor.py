@@ -299,6 +299,25 @@ def extract_file_features(result: ParseResult, fn_features: list[dict] | None = 
     return metrics
 
 
+#: Canonical, code-defined feature order for the Python model (45 features,
+#: alphabetically sorted keys of `extract_function_features`'s own return
+#: dict). This is the single source of truth training and inference both
+#: build their vectors from - `tests/test_model_registry.py` fails the
+#: build if a shipped `feature_order.json` ever drifts from this list.
+FEATURE_ORDER = sorted({
+    "n_lines", "n_params", "n_decorators", "complexity", "n_branches", "n_loops",
+    "n_try", "n_except", "n_returns", "n_raises", "n_asserts", "n_calls",
+    "n_bool_ops", "n_compares", "n_strings", "n_literals", "n_containers",
+    "n_aug_assign", "n_imports", "n_del", "n_global", "n_pass", "n_with",
+    "n_lambda", "n_comprehensions", "n_await", "n_yield", "n_attributes",
+    "n_subscript", "n_logging", "magic_numbers", "max_nesting",
+    "has_mutable_default", "eval_exec_calls", "shell_calls", "graph_nodes",
+    "graph_internal", "graph_leaves", "graph_max_fanout", "graph_avg_fanout",
+    "graph_leaf_ratio", "identifiers", "avg_ident_len", "snake_case_ratio",
+    "short_idents",
+})
+
+
 def features_to_vector(features: dict, order: list[str]) -> list[float]:
     """Map a feature dict to a fixed-order numeric vector for the model."""
     return [float(features.get(k, 0)) for k in order]

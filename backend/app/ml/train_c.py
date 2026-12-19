@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -48,9 +49,33 @@ import xgboost as xgb
 from .data.prepare_diversevul import OUT_PATH
 from ..core.feature_extractor_c import FEATURE_ORDER, extract_c_features_from_snippet
 
-MODELS_DIR = Path(__file__).resolve().parent.parent / "models" / "c"
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models" / "c" / "v1"
 SMOKE_SAMPLE = 500
 DEFAULT_TRAIN_CAP = 20_000   # matches prepare_diversevul's default - states the real cap used
+
+
+def _calibration_curve(y_true, proba, n_bins: int = 10) -> list[dict]:
+    """Real bin-level reliability-diagram points: for each predicted-probability
+    bucket, the mean predicted probability vs. the observed fraction of
+    positives - what calibration.json's curve should actually contain (unlike
+    the earlier c/v1 run, which only kept the summary Brier scores)."""
+    import numpy as np
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    out = []
+    y_true = np.asarray(y_true)
+    proba = np.asarray(proba)
+    for i in range(n_bins):
+        lo, hi = edges[i], edges[i + 1]
+        mask = (proba >= lo) & (proba < hi if i < n_bins - 1 else proba <= hi)
+        if not mask.any():
+            continue
+        out.append({
+            "bin_range": [round(float(lo), 2), round(float(hi), 2)],
+            "mean_predicted": round(float(proba[mask].mean()), 4),
+            "observed_frequency": round(float(y_true[mask].mean()), 4),
+            "count": int(mask.sum()),
+        })
+    return out
 
 
 def grouped_split(df: pd.DataFrame, seed: int = 42, train_frac: float = 0.70, val_frac: float = 0.15):
@@ -134,15 +159,62 @@ def _candidates(smoke: bool, scale_pos_weight: float):
     ]
 
 
+def _tiny_smoke_fixture() -> pd.DataFrame:
+    """A from-scratch, self-contained fixture (no download required) - what
+    --smoke uses when the real DiverseVul parquet isn't present (e.g. in
+    CI). This is the only thing that makes --smoke a true "never needs
+    real data" pipeline sanity check; when the real parquet IS present,
+    --smoke instead subsamples it (see below) for a closer-to-real check."""
+    unsafe = [
+        "char *f{i}(char *in) {{ char buf[16]; strcpy(buf, in); return buf; }}",
+        "void g{i}(char *s) {{ char b[8]; gets(b); puts(s); }}",
+        "int h{i}(char *fmt, char *v) {{ char b[32]; sprintf(b, fmt, v); return 0; }}",
+    ]
+    safe = [
+        "int add{i}(int a, int b) {{ return a + b; }}",
+        "int max{i}(int a, int b) {{ return a > b ? a : b; }}",
+        "void noop{i}(void) {{ return; }}",
+    ]
+    # every project contains BOTH labels, so no matter how grouped_split
+    # distributes whole projects across train/val/test, every split still
+    # has both classes present (the real constraint this fixture exists to
+    # satisfy - grouped_split can't be told to balance classes, only projects)
+    # 8 projects x 12 rows (6 vulnerable + 6 clean each) = 96 rows total -
+    # small enough to stay well under the smoke time budget, but large
+    # enough that even a single project landing in val/test still gives
+    # CalibratedClassifierCV's internal 5-fold CV >=5 members per class.
+    rows = []
+    i = 0
+    for p in range(8):
+        for k in range(12):
+            project = f"fixture-project-{p}"
+            if k % 2 == 0:
+                func = unsafe[k % len(unsafe)].format(i=i)
+                label = 1
+            else:
+                func = safe[k % len(safe)].format(i=i)
+                label = 0
+            rows.append({"func": func, "label": label, "project": project,
+                        "commit_id": f"fixture{i}", "cwe": "CWE-0"})
+            i += 1
+    return pd.DataFrame(rows)
+
+
 def train(smoke: bool = False, cap: int | None = None, seed: int = 42, verbose: bool = True) -> dict:
     t0 = time.time()
-    if not OUT_PATH.exists():
+    if smoke and not OUT_PATH.exists():
+        if verbose:
+            print(f"{OUT_PATH} not found - using a tiny self-contained fixture for this smoke run "
+                  f"(no download needed). Run app.ml.data.prepare_diversevul for a real --smoke subsample.")
+        df = _tiny_smoke_fixture()
+    elif not OUT_PATH.exists():
         raise SystemExit(f"{OUT_PATH} not found. Run: python -m app.ml.data.prepare_diversevul first.")
+    else:
+        df = pd.read_parquet(OUT_PATH)
 
-    df = pd.read_parquet(OUT_PATH)
-    if smoke:
+    if smoke and len(df) > SMOKE_SAMPLE:
         df = df.sample(min(SMOKE_SAMPLE, len(df)), random_state=seed).reset_index(drop=True)
-    elif cap:
+    elif cap and not smoke:
         df = df.sample(min(cap, len(df)), random_state=seed).reset_index(drop=True)
 
     if verbose:
@@ -237,7 +309,7 @@ def train(smoke: bool = False, cap: int | None = None, seed: int = 42, verbose: 
 
     # --smoke is a pipeline sanity check (CI-friendly, <60s on a tiny sample)
     # - it must never clobber the real, production model artifacts.
-    out_dir = MODELS_DIR / "_smoke_test" if smoke else MODELS_DIR
+    out_dir = MODELS_DIR.parent / "_smoke_test" if smoke else MODELS_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
     if winner_name == "XGBoost":
         winner_model.save_model(str(out_dir / "xgb_model.json"))
@@ -278,6 +350,47 @@ def train(smoke: bool = False, cap: int | None = None, seed: int = 42, verbose: 
         "smoke": smoke,
     }
     (out_dir / "metrics.json").write_text(json.dumps(report, indent=2))
+
+    calibration_report = {
+        "method": "isotonic (sklearn CalibratedClassifierCV over a FrozenEstimator - the "
+                  "already-fitted winning model is never refit, only the isotonic map is "
+                  "fit, and only on the VALIDATION split, never on test)",
+        "test_brier_before_calibration": test_metrics_uncalibrated_brier,
+        "test_brier_after_calibration": test_metrics["brier"],
+        "threshold_repicked_after_calibration": True,
+        "test_reliability_curve": _calibration_curve(y_te, proba_test_cal),
+    }
+    (out_dir / "calibration.json").write_text(json.dumps(calibration_report, indent=2))
+
+    if not smoke:
+        import subprocess
+        import sys
+        manifest = {
+            "dataset_name": "DiverseVul",
+            "dataset_citation": "Chen et al., \"DiverseVul: A New Vulnerable Source Code Dataset "
+                                "for Deep Learning Based Vulnerability Detection\", RAID 2023",
+            "dataset_version": "unofficial HuggingFace mirror bstee615/diversevul",
+            "licence": report["dataset"]["licence_note"],
+            "source_urls": ["https://huggingface.co/datasets/bstee615/diversevul",
+                           "https://github.com/wagner-group/diversevul"],
+            "prep_script": "app/ml/data/prepare_diversevul.py",
+            "processed_file": "data/processed/diversevul_c.parquet",
+            "processed_file_sha256": hashlib.sha256(OUT_PATH.read_bytes()).hexdigest() if OUT_PATH.exists() else None,
+            "row_counts": report["dataset"],
+            "split_method": report["dataset"]["split_method"],
+            "seed": seed,
+            "code_commit_at_training": subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[3],
+                capture_output=True, text=True).stdout.strip() or None,
+            "training_script": "app/ml/train_c.py",
+            "training_command": "python -m app.ml.train_c" + (f" --cap {cap}" if cap else ""),
+        }
+        (out_dir / "data_manifest.json").write_text(json.dumps(manifest, indent=2))
+        try:
+            from . import model_card
+            model_card.write("c", out_dir.name)
+        except Exception as e:
+            print(f"(model_card generation skipped: {e})")
 
     if verbose:
         print(json.dumps({k: v for k, v in report.items() if k not in ("feature_importance", "validation_comparison")}, indent=2))

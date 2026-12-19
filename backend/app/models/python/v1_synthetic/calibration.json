@@ -1,0 +1,4 @@
+{
+  "method": "none - this model's raw XGBoost probabilities are shown uncalibrated",
+  "note": "Not calibrated. Train accuracy (0.91) vs test accuracy (0.64) in metrics.json shows clear overfitting to the synthetic generator's own style, so a calibration curve fit on this data would mostly describe the generator, not real code - calibrating it would risk implying a confidence guarantee this model cannot honestly give. This is the real, documented reason Python stays on a 'signal, not proof' label until replaced by a real-data model (see Phase 7's CVEfixes work)."
+}

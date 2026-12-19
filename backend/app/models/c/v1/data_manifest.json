@@ -1,0 +1,29 @@
+{
+  "dataset_name": "DiverseVul",
+  "dataset_citation": "Chen et al., \"DiverseVul: A New Vulnerable Source Code Dataset for Deep Learning Based Vulnerability Detection\", RAID 2023",
+  "dataset_version": "unofficial HuggingFace mirror bstee615/diversevul (no versioned release from the original authors)",
+  "licence": "No explicit licence from the original authors; used here for non-commercial academic/educational purposes only.",
+  "source_urls": [
+    "https://huggingface.co/datasets/bstee615/diversevul",
+    "https://github.com/wagner-group/diversevul"
+  ],
+  "prep_script": "app/ml/data/prepare_diversevul.py",
+  "processed_file": "data/processed/diversevul_c.parquet",
+  "processed_file_sha256": "1cb2b824ee5fad163c0df85b8352962fadc32bf611d0deaec6309023e81f0b48",
+  "row_counts": {
+    "total": 22933,
+    "vulnerable": 1623,
+    "clean": 21310,
+    "projects": 121,
+    "sample_cap": 20000,
+    "train": 15774,
+    "val": 4075,
+    "test": 3084
+  },
+  "split_method": "grouped by project (greedy target-starved bucket allocation - see app/ml/train_c.py:grouped_split); never a random per-function split, so a function and any near-duplicate from the same project can't straddle train/test",
+  "seed": 42,
+  "code_commit_at_training": "unknown - trained before this registry/manifest existed; this manifest was written during the Phase 7 registry migration, not at the original training time, so this field honestly records that provenance gap rather than back-filling a guessed commit",
+  "code_commit_at_manifest_write": "d894aec3d5f1214ea1ef2aafa7cdad35c22db214",
+  "training_script": "app/ml/train_c.py",
+  "training_command": "python -m app.ml.train_c"
+}

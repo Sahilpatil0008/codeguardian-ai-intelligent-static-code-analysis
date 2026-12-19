@@ -30,3 +30,32 @@ jobs:
         run: |
           cd backend
           python -m app.cli scan ../ --fail-on HIGH --extensions .py,.js,.c
+
+  ml-smoke:
+    # Trains every language's model on a TINY fixture (<60s total, never
+    # the real datasets - see each train_*.py's --smoke mode) as a pipeline
+    # sanity check: this must stay green on every push, independent of
+    # whether a real-data retrain has ever been run on this machine.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CodeGuardian backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Train every language on a fixture (smoke mode)
+        run: |
+          cd backend
+          python -m app.ml.train --lang python --smoke
+          python -m app.ml.train --lang c --smoke
+
+      - name: Model registry + training-serving parity tests
+        run: |
+          cd backend
+          python -m pytest -q tests/test_model_registry.py tests/test_monitoring_and_cli.py

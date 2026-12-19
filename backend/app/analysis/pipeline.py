@@ -302,19 +302,24 @@ def _syntax_error_report(result, pack: LanguagePack, filename: str) -> dict:
     return report
 
 
+ML_SIGNAL_NOTE = "ML signal, not proof of a bug - a high score means structurally similar to past vulnerable/buggy code, not a guaranteed finding."
+
+
 def _model_block(pack: LanguagePack, predictor: Predictor) -> dict:
     """Per-language model honesty block for the report + /api/model/info:
     Python = synthetic bug-injection XGBoost (existing model); C = real
-    DiverseVul-trained model when loaded, else the same labelled heuristic
-    as every other unsupported language. Never silently upgraded."""
+    DiverseVul-trained model when loaded; JS = real CVEfixes-trained model
+    once Phase 7b lands, else the same labelled heuristic as every other
+    unsupported language. Never silently upgraded."""
     if pack.name == "python":
         return {
             "name": "XGBoost + Tree-sitter AST features",
-            "data_source": "synthetic bug-injection data (see app/ml/dataset.py)",
+            "data_source": "synthetic bug-injection data (see app/ml/dataset.py) - NOT real-world vulnerability data",
             "available": predictor.available,
             "test_metrics": predictor.metrics.get("test", {}),
             "dataset": predictor.metrics.get("dataset", {}),
-            "model_version": "xgboost-700trees-d6-lr0.05",
+            "model_version": predictor.python_version,
+            "note": ML_SIGNAL_NOTE,
         }
     if pack.name == "c" and predictor.c_available:
         return {
@@ -323,7 +328,18 @@ def _model_block(pack: LanguagePack, predictor: Predictor) -> dict:
             "available": True,
             "test_metrics": predictor.c_metrics.get("test", {}),
             "dataset": predictor.c_metrics.get("dataset", {}),
-            "model_version": f"{predictor.c_metrics.get('model', 'model')}-calibrated-{predictor.c_metrics.get('dataset', {}).get('total', '?')}samples",
+            "model_version": predictor.c_version,
+            "note": ML_SIGNAL_NOTE,
+        }
+    if pack.name == "javascript" and predictor.js_available:
+        return {
+            "name": f"{predictor.js_metrics.get('model', 'ML model')} + Tree-sitter AST features (calibrated)",
+            "data_source": "CVEfixes (real open-source JavaScript vulnerability fix commits)",
+            "available": True,
+            "test_metrics": predictor.js_metrics.get("test", {}),
+            "dataset": predictor.js_metrics.get("dataset", {}),
+            "model_version": predictor.js_version,
+            "note": ML_SIGNAL_NOTE,
         }
     return {
         "name": "Heuristic structural scoring + Tree-sitter AST (no trained model loaded for this language)",
@@ -332,6 +348,7 @@ def _model_block(pack: LanguagePack, predictor: Predictor) -> dict:
         "test_metrics": {},
         "dataset": {},
         "model_version": None,
+        "note": ML_SIGNAL_NOTE,
     }
 
 

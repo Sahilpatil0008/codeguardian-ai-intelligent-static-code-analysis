@@ -10,7 +10,7 @@ Reports Accuracy / Precision / Recall / F1 / ROC-AUC + confusion matrix
 and 5-fold cross-validated AUC (accuracy alone is never used).
 
 Run:  python -m app.ml.compare
-Output: app/models/comparison.json  (+ markdown table to stdout)
+Output: app/models/python/v1_synthetic/comparison.json  (+ markdown table to stdout)
 """
 from __future__ import annotations
 
@@ -26,9 +26,9 @@ from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test
 import xgboost as xgb
 
 from .dataset import build_dataset
-from .train import get_feature_order
+from .train_python import get_feature_order
 
-MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models" / "python" / "v1_synthetic"
 
 
 def _metrics(name, model, X_tr, y_tr, X_te, y_te, skf) -> dict:

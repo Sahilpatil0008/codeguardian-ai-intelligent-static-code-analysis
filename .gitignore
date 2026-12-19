@@ -18,6 +18,12 @@ backend/data/raw/
 backend/data/processed/
 backend/data/codeguardian.db
 
+# Local prediction monitoring log (Phase 7, app/core/monitoring.py) - never code content, but still local-only
+backend/data/monitoring/
+
+# Training smoke-test output (never the production model - see app/ml/train*.py)
+backend/app/models/*/_smoke_test/
+
 # Env & editor
 .env
 .env.local

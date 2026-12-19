@@ -1,5 +1,32 @@
 # Machine Learning — CodeGuardian AI 2.0
 
+## Phase 7: model registry + real Python/JS data in progress
+
+Models now live under a **registry**: `backend/app/models/<lang>/<version>/`
+(model file, `metrics.json`, `feature_order.json`, `calibration.json`,
+`data_manifest.json`, `model_card.md`), with `backend/app/models/registry.json`
+pinning which version is actually loaded per language (`predictor.py` reads
+it; rolling back a bad model is "edit the pinned version, restart", not a
+code change). `python -m app.ml.train --lang python|javascript|c` is the one
+reproducible entrypoint (fixed seed, `--smoke` mode that never touches the
+production model). A `tests/test_model_registry.py` suite fails the build if
+a shipped `feature_order.json` ever drifts from the extractor's own
+canonical order, and proves a fixture function produces an IDENTICAL
+feature vector through the training path and the inference path.
+
+CVEfixes (see below - the real data source for Python/JS) is a 12.7GB
+single-archive download; `app/ml/data/prepare_cvefixes.py` downloads it
+resumably, extracts ONLY Python/JS method-level before/after pairs into
+Parquet, then deletes the raw SQL dump. **As of this writing, that download
+is in progress (or, if you're reading this after it finished, check
+`backend/app/models/registry.json` for whether `python`/`javascript` still
+say `v1_synthetic`/`null`).** Until a real-data model is trained AND its
+metrics reviewed, Python stays on `v1_synthetic` and JavaScript stays
+heuristic-only - every UI surface and `/api/model/info` says so honestly,
+never implying real-data training that hasn't happened yet. See
+`docs/DEEP_MODEL_PLAN.md` for the (written, not yet run) plan to go further
+with a fine-tuned transformer.
+
 ## Research contribution (not an LLM wrapper)
 
 ```
@@ -30,13 +57,13 @@ flags, **AST-as-graph topology** (nodes, internal/leaf ratio, max/avg fan-out
 
 ## Production model — XGBoost
 
-`ml/train.py` → `app/models/xgb_model.json` + metrics.
-Held-out 20% (stratified): see `app/models/metrics.json` (regenerate with
-`python -m app.ml.train`).
+`ml/train_python.py` (via `python -m app.ml.train --lang python`) -> `app/models/python/v1_synthetic/xgb_model.json` + metrics.
+Held-out 20% (stratified): see `app/models/python/v1_synthetic/metrics.json` (regenerate with
+`python -m app.ml.train --lang python`).
 
 ## Model comparison experiment (`ml/compare.py`)
 
-Same split + 5-fold CV (ROC-AUC). Latest run (`app/models/comparison.json`):
+Same split + 5-fold CV (ROC-AUC). Latest run (`app/models/python/v1_synthetic/comparison.json`):
 
 | Model | Accuracy | Precision | Recall | F1 | ROC-AUC | CV-AUC |
 |---|---|---|---|---|---|---|
@@ -54,18 +81,16 @@ data**. C is different: it is trained on **DiverseVul** (Chen et al., RAID
 2023), a real-world dataset of ~330k functions from ~800 open-source C/C++
 projects with ground-truth vulnerable/clean labels from real commit history.
 
-**Why C and not Python/JavaScript too?** The spec's primary source for
-Python/JavaScript real data is **CVEfixes**, whose only public distribution
-is a single **12.7GB** Zenodo archive (the full SQL dump of every changed
-file across 12k+ commits, not just isolated functions). That conflicts
-directly with this project's "runs on a laptop" constraint, and no smaller
-function-level, multi-language, properly-licensed extract of it could be
-found (third-party Hugging Face/Kaggle re-exports are either C-only or
-statement-level, not function-level Python/JS). DiverseVul, by contrast, is
-mirrored on Hugging Face as ~310MB of pre-split Parquet — practical to
-download and process on a laptop CPU in minutes. **Covering Python/JS with
-real data is future work**, pending either a lighter CVEfixes extract or a
-custom-built dataset (e.g. from OSV.dev advisories + GitHub diffs).
+**Why C first?** DiverseVul is mirrored on Hugging Face as ~310MB of
+pre-split Parquet — practical to download and process on a laptop CPU in
+minutes, so it shipped first. CVEfixes (the primary source for Python/JS
+real data) has only ONE public distribution: a single **12.7GB** Zenodo
+archive (the full SQL dump of every changed file across 12k+ commits, not
+just isolated functions) — large enough that it needed its own resumable
+downloader (`app/ml/data/prepare_cvefixes.py`, Phase 7) rather than being
+pulled in alongside DiverseVul. See the Phase 7 note at the top of this
+file for current status - this is being actively closed, not deferred
+indefinitely.
 
 **Data provenance honesty:** the original DiverseVul repository has no
 LICENSE file; it is used here for non-commercial academic/educational
@@ -102,7 +127,7 @@ verified open licence — documented rather than glossed over.
    **exactly once**, with the final calibrated model and validation-chosen
    threshold.
 
-**Latest real run** (`app/models/c/metrics.json`, regenerate with
+**Latest real run** (`app/models/c/v1/metrics.json`, regenerate with
 `python -m app.ml.train_c`): 22,933 functions from 121 projects, 1,623
 vulnerable / 21,310 clean (~13:1 imbalance). Winner: **Logistic Regression**
 (simplest model won — plausible given the weak/noisy structural signal and
@@ -117,7 +142,7 @@ a reliable vulnerability detector.
 
 `--smoke` mode (`python -m app.ml.train_c --smoke`) runs the full pipeline
 on 500 samples in well under a second, for CI/pipeline sanity checks — it
-never writes to the real `app/models/c/` artifacts (a separate `_smoke_test/`
+never writes to the real `app/models/c/v1/` artifacts (a separate `app/models/c/_smoke_test/`
 subdirectory), so a smoke run can never silently clobber the shipped model.
 
 **Routing & fallback** (`ml/predictor.py`, `analysis/pipeline.py`): C files
@@ -134,7 +159,7 @@ side rather than one global number.
 
 Per-finding: WHAT/WHY/WHERE/IMPACT/FIX (`ml/explainer.py`) + confidence.
 Per-function hotspot: complexity/nesting/structure reasons + ML probability.
-Feature importance: `app/models/feature_importance.json` (dashboard: Model info).
+Feature importance: `app/models/python/v1_synthetic/feature_importance.json` (dashboard: Model info).
 
 ## Repair evaluation metrics (spec §30)
 
@@ -146,7 +171,11 @@ for per-rule verified cases: SQLi, eval, mutable default, C gets).
 ## Remaining real-data gap & GNN
 
 C is done (DiverseVul, above). Python and JavaScript still run on synthetic
-bug-injection data only — see "Real-data model — C only" for exactly why
-(CVEfixes' 12.7GB-only distribution) and what would close the gap. GNN
-roadmap: PyTorch Geometric Graph Attention network over the AST with
-XGBoost as ensemble baseline (we do not claim a trained GNN today).
+bug-injection data / a pure heuristic respectively, as of this writing -
+see the Phase 7 note at the top for live status; `app/models/registry.json`
+is the single source of truth for which languages have moved past this.
+GNN roadmap: PyTorch Geometric Graph Attention network over the AST with
+XGBoost as ensemble baseline (we do not claim a trained GNN today) - see
+`docs/DEEP_MODEL_PLAN.md` for the nearer-term stronger-model path
+(fine-tuned UniXcoder/CodeBERT), which is written and ready to run but not
+yet executed.

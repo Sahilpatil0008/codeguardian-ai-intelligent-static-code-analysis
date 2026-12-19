@@ -73,9 +73,10 @@ function LanguageModelCard({ display, card }) {
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-2 pt-2">
+      <div className="flex flex-wrap items-center gap-2 pt-2">
         <h2 className="text-base font-semibold text-text">{display}</h2>
         <Badge tone={hasRealModel ? 'success' : 'neutral'}>{card.name}</Badge>
+        {card.version && <Badge tone="neutral">version: {card.version}</Badge>}
       </div>
 
       {!hasRealModel && (

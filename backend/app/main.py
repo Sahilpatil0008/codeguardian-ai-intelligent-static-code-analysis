@@ -38,5 +38,5 @@ def root():
     return {
         "service": "CodeGuardian AI",
         "docs": "/docs",
-        "api": ["/api/analyze", "/api/samples", "/api/model/info", "/api/health"],
+        "api": ["/api/analyze", "/api/samples", "/api/model/info", "/api/health", "/api/health/ready"],
     }
