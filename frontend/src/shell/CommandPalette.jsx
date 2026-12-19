@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Search, LayoutDashboard, ShieldCheck, ListChecks, Flame, Gauge,
   GitFork, History, BookOpen, BrainCircuit, Settings, FileCode, AlertTriangle, Palette,
+  Wrench, ShieldAlert, Map as MapIcon, GitCompare, MessageSquare, PlayCircle, FileText,
 } from 'lucide-react'
 import { useAppState } from '../state/AppStateContext.jsx'
 
@@ -12,6 +13,10 @@ const PAGES = [
   { id: 'analyze', label: 'Analyze', to: '/analyze', icon: ShieldCheck },
   { id: 'issues', label: 'Issues', to: '/issues', icon: ListChecks },
   { id: 'hotspots', label: 'Hotspots', to: '/hotspots', icon: Flame },
+  { id: 'security-center', label: 'Security Command Center', to: '/security', icon: ShieldAlert },
+  { id: 'fix-center', label: 'Fix Center', to: '/fix-center', icon: Wrench },
+  { id: 'code-map', label: 'Code Health Map', to: '/code-map', icon: MapIcon },
+  { id: 'reports', label: 'Reports', to: '/reports', icon: FileText },
   { id: 'quality', label: 'Code Quality', to: '/quality', icon: Gauge },
   { id: 'repository', label: 'Repository', to: '/repository', icon: GitFork },
   { id: 'history', label: 'History', to: '/history', icon: History },
@@ -22,13 +27,15 @@ const PAGES = [
 ]
 
 /**
- * Cmd/Ctrl+K palette. Jumps between pages, samples and - when an analysis
- * exists - real findings from the current report (navigates to Analyze and
- * scrolls/highlights the finding via the existing `jump()` state action).
+ * Cmd/Ctrl+K palette. Jumps between pages, samples, real findings from the
+ * current report, and - only when they'd actually do something real right
+ * now - "run a repo scan" (only offered once a repo URL is set) and
+ * "open the assistant". Every item here either navigates to a route that
+ * exists or triggers a real, already-wired state action - never a stub.
  */
-export function CommandPalette({ open, onClose }) {
+export function CommandPalette({ open, onClose, onOpenAssistant }) {
   const navigate = useNavigate()
-  const { samples, loadSample, report, jump } = useAppState()
+  const { samples, loadSample, report, jump, activeFinding, repoUrl, runRepoScan } = useAppState()
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
   const inputRef = useRef(null)
@@ -44,17 +51,36 @@ export function CommandPalette({ open, onClose }) {
       run: () => { navigate(p.to); onClose() },
     }))
     const sampleItems = samples.map((s) => ({
-      key: `sample-${s.id}`, group: 'Samples', label: s.label, Icon: FileCode,
+      key: `sample-${s.id}`, group: 'Samples', label: `Analyze: ${s.label}`, Icon: FileCode,
       run: () => { loadSample(s); navigate('/analyze'); onClose() },
     }))
     const findingItems = (report?.findings || []).map((f) => ({
       key: `finding-${f.id}`, group: 'Findings in current analysis', label: `${f.title} — line ${f.line}`, Icon: AlertTriangle,
       run: () => { jump(f); navigate('/analyze'); onClose() },
     }))
-    const all = [...pageItems, ...sampleItems, ...findingItems]
+    const actionItems = []
+    if (onOpenAssistant) {
+      actionItems.push({
+        key: 'action-assistant', group: 'Actions', label: 'Open the Assistant', Icon: MessageSquare,
+        run: () => { onOpenAssistant(); onClose() },
+      })
+    }
+    if (repoUrl?.trim()) {
+      actionItems.push({
+        key: 'action-scan-repo', group: 'Actions', label: `Scan repository: ${repoUrl}`, Icon: PlayCircle,
+        run: () => { navigate('/repository'); runRepoScan(); onClose() },
+      })
+    }
+    if (activeFinding) {
+      actionItems.push({
+        key: 'action-diff-review', group: 'Actions', label: `Review diff: ${activeFinding.title}`, Icon: GitCompare,
+        run: () => { navigate('/diff-review'); onClose() },
+      })
+    }
+    const all = [...actionItems, ...pageItems, ...sampleItems, ...findingItems]
     if (!q) return all
     return all.filter((i) => i.label.toLowerCase().includes(q))
-  }, [query, samples, report, loadSample, jump, navigate, onClose])
+  }, [query, samples, report, loadSample, jump, navigate, onClose, onOpenAssistant, repoUrl, runRepoScan, activeFinding])
 
   useEffect(() => {
     if (!open) return

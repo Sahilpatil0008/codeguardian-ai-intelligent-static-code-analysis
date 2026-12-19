@@ -11,6 +11,11 @@ import QualityPage from './pages/QualityPage.jsx'
 import Repository from './pages/Repository.jsx'
 import RepositoryDetail from './pages/RepositoryDetail.jsx'
 import HistoryPage from './pages/HistoryPage.jsx'
+import FixCenter from './pages/FixCenter.jsx'
+import SecurityCenter from './pages/SecurityCenter.jsx'
+import CodeHealthMap from './pages/CodeHealthMap.jsx'
+import DiffReview from './pages/DiffReview.jsx'
+import Reports from './pages/Reports.jsx'
 import Rules from './pages/Rules.jsx'
 import Models from './pages/Models.jsx'
 import Settings from './pages/Settings.jsx'
@@ -30,6 +35,11 @@ export default function App() {
             <Route path="/repository" element={<Repository />} />
             <Route path="/repository/:id" element={<RepositoryDetail />} />
             <Route path="/history" element={<HistoryPage />} />
+            <Route path="/fix-center" element={<FixCenter />} />
+            <Route path="/security" element={<SecurityCenter />} />
+            <Route path="/code-map/:id?" element={<CodeHealthMap />} />
+            <Route path="/diff-review" element={<DiffReview />} />
+            <Route path="/reports" element={<Reports />} />
             <Route path="/rules" element={<Rules />} />
             <Route path="/models" element={<Models />} />
             <Route path="/settings" element={<Settings />} />

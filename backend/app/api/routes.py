@@ -13,6 +13,7 @@ Analysis (v1, backward compatible):
 Platform (v2):
   POST /api/fix/generate      - deterministic minimal patch + verification (before/after)
   POST /api/fix/verify        - re-run verification for a finding
+  GET  /api/fix/coverage      - which rule IDs have a real automatic fix (Fix Center)
   POST /api/chat              - CodeGuardian Assistant (intent router + action agents)
   POST /api/code/run          - isolated execution of Python snippets
   POST /api/autocomplete      - L1 local completion engine
@@ -617,6 +618,19 @@ def rules():
     with each other and with the real number)."""
     from ..analysis.rule_inventory import collect_rules
     return {"rules": collect_rules()}
+
+
+@router.get("/fix/coverage")
+def fix_coverage():
+    """Which rule IDs have a real deterministic fix generator - read live
+    from the same registries scripts/fix_coverage.py generates
+    docs/FIX_COVERAGE.md from (app/analysis/repair.py's PY_FIXES/JS_FIXES/
+    C_FIXES), not a hand-copied list. Lets the UI (Fix Center) show "no fix
+    available" honestly without calling the real generate-fix pipeline
+    just to find that out for every finding in a large repo scan."""
+    from ..analysis.repair import PY_FIXES, JS_FIXES, C_FIXES
+    fixable = sorted(set(PY_FIXES) | set(JS_FIXES) | set(C_FIXES))
+    return {"fixable_rule_ids": fixable}
 
 
 @router.get("/languages")

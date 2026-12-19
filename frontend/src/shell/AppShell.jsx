@@ -47,7 +47,7 @@ export function AppShell() {
         <StatusBar />
       </div>
 
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onOpenAssistant={() => setAssistantOpen(true)} />
 
       <Assistant
         open={assistantOpen}

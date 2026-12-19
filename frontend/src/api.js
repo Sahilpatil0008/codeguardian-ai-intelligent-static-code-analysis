@@ -66,6 +66,12 @@ export async function fetchRules() {
   return (await res.json()).rules
 }
 
+export async function fetchFixCoverage() {
+  const res = await fetch(`${BASE}/api/fix/coverage`)
+  if (!res.ok) throw new Error('Could not load fix coverage')
+  return (await res.json()).fixable_rule_ids
+}
+
 export async function scanRepository(url, maxFiles = 40) {
   const res = await fetch(`${BASE}/api/analyze/github`, {
     method: 'POST',

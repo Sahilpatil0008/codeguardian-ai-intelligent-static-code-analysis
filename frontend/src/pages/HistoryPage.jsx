@@ -44,10 +44,20 @@ function CompareDelta({ a, b }) {
     ['Findings', a.counts?.total ?? 0, b.counts?.total ?? 0, false],
     ['Bug probability', Math.round((a.bug_probability ?? 0) * 100), Math.round((b.bug_probability ?? 0) * 100), false],
   ]
+  const sameFile = a.name === b.name
   return (
     <Card>
-      <CardHeader title="Compare" subtitle={`#${a.id} (${new Date(a.ts * 1000).toLocaleString()}) vs #${b.id} (${new Date(b.ts * 1000).toLocaleString()})`} />
+      <CardHeader
+        title="Compare"
+        subtitle={`#${a.id} ${a.name} (${new Date(a.ts * 1000).toLocaleString()}) vs #${b.id} ${b.name} (${new Date(b.ts * 1000).toLocaleString()})`}
+      />
       <CardBody className="space-y-1.5">
+        {!sameFile && (
+          <p className="mb-2 rounded-md border border-border-lite bg-panel-2 px-3 py-2 text-xs text-muted">
+            Comparing two different files ({a.name} vs {b.name}) — the delta below is still real, but it's not a
+            before/after of the same file's history. Pick two rows with the same name for that.
+          </p>
+        )}
         {rows.map(([label, x, y, higherIsBetter]) => {
           const improved = higherIsBetter ? y > x : y < x
           return (

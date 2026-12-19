@@ -265,8 +265,13 @@ class Predictor:
             structural = 0.15
 
         sev_hits = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        type_hits: dict[str, int] = {}
+        cwe_hits: dict[str, int] = {}
         for f in findings:
             sev_hits[f.severity] = sev_hits.get(f.severity, 0) + 1
+            type_hits[f.type] = type_hits.get(f.type, 0) + 1
+            if f.cwe:
+                cwe_hits[f.cwe] = cwe_hits.get(f.cwe, 0) + 1
 
         finding_pressure = (
             0.30 * min(sev_hits["critical"], 3) / 3
@@ -308,6 +313,8 @@ class Predictor:
             "security_score": security_score,
             "grade": grade,
             "counts": {
+                "by_type": type_hits,
+                "by_cwe": cwe_hits,
                 "critical": sev_hits["critical"],
                 "high": sev_hits["high"],
                 "medium": sev_hits["medium"],
