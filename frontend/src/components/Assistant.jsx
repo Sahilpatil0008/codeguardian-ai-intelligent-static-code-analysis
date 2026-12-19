@@ -9,6 +9,21 @@ const QUICK = [
   'What is the riskiest function?',
 ]
 
+/** Per-answer honesty badge - never a blanket claim, always what THIS reply
+ * actually used. "deterministic" -> no LLM; "llm:<model>" -> real model name. */
+function EngineBadge({ engine }) {
+  if (!engine) return null
+  const isLlm = engine.startsWith('llm:')
+  const label = isLlm ? `LLM: ${engine.slice(4)}` : 'Built-in engine (no LLM)'
+  return (
+    <div className="assistant-engine-note" title={isLlm
+      ? 'This specific answer was produced by a tool-calling LLM configured via LLM_API_KEY.'
+      : 'Deterministic intent router + real tool calls over your current analysis - no language model involved in this answer.'}>
+      {isLlm ? '✨' : '⚙'} {label}
+    </div>
+  )
+}
+
 /** Assistant drawer — actions are REAL buttons wired to the app via onAction. */
 export default function Assistant({ open, onClose, context, onAction }) {
   const [messages, setMessages] = useState([
@@ -28,7 +43,7 @@ export default function Assistant({ open, onClose, context, onAction }) {
     setBusy(true)
     try {
       const r = await sendChat(msg, context)
-      setMessages((m) => [...m, { role: 'assistant', text: r.reply, agent: r.agent, actions: r.actions || [] }])
+      setMessages((m) => [...m, { role: 'assistant', text: r.reply, agent: r.agent, actions: r.actions || [], engine: r.engine }])
     } catch (e) {
       setMessages((m) => [...m, { role: 'assistant', text: `⚠ ${e.message}` }])
     } finally {
@@ -52,14 +67,11 @@ export default function Assistant({ open, onClose, context, onAction }) {
         </span>
         <button className="icon-btn" onClick={onClose}>✕</button>
       </div>
-      <div className="assistant-engine-note" title="Deterministic intent router + rule-based answers over your current analysis - not a language model.">
-        ⚙ Built-in deterministic engine — not an LLM
-      </div>
-
       <div className="assistant-body">
         {messages.map((m, i) => (
           <div key={i} className={`msg ${m.role}`}>
             {m.role === 'assistant' && m.agent && <div className="msg-agent">agent: {m.agent}</div>}
+            {m.role === 'assistant' && <EngineBadge engine={m.engine} />}
             <div className="msg-text">{renderMd(m.text)}</div>
             {m.actions?.length > 0 && (
               <div className="msg-actions">

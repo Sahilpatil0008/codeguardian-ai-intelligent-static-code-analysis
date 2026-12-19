@@ -380,8 +380,8 @@ textarea.code {
 }
 .assistant-agent { font-size: 10px; color: var(--dim); font-weight: 500; margin-left: 4px; }
 .assistant-engine-note {
-  font-size: 10.5px; color: var(--dim); padding: 6px 15px; border-bottom: 1px solid var(--border);
-  background: var(--panel-2);
+  display: inline-block; font-size: 9.5px; color: var(--dim); padding: 2px 8px; margin-bottom: 5px;
+  border: 1px solid var(--border-lite); border-radius: 999px; background: var(--panel);
 }
 .icon-btn {
   margin-left: auto; background: var(--panel-2); border: 1px solid var(--border-lite);

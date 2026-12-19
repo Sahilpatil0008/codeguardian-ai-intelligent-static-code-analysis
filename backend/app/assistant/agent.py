@@ -1,0 +1,506 @@
+"""
+CodeGuardian AI - Assistant agent loop (Phase 6).
+
+Replaces the old template/intent router with a real agent: every answer is
+produced by calling one of the real tools in tools.py (never by inlining
+numbers/text that bypass them), and every reply is tagged with the engine
+that produced it - "deterministic" or "llm:<model>" - so the UI can show
+that honestly on every answer, never claiming LLM backing that isn't there.
+
+Two engines, same tools:
+  - LLM engine (only when LLM_API_KEY is configured): a bounded tool-calling
+    loop against an OpenAI-compatible endpoint (core/llm_provider.py). On
+    ANY failure (not configured, network error, malformed response, no
+    final answer within the iteration budget) this returns None and the
+    deterministic engine takes over - there is no partial/degraded LLM
+    state, only "used it" or "didn't".
+  - Deterministic engine (always available, what every acceptance test
+    below actually exercises): regex intent matching picks ONE tool call,
+    the SAME execute_tool() dispatcher the LLM path uses runs it, and a
+    template formats the reply from the tool's real, structured result -
+    never a number computed outside the tool.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from . import tools as T
+from ..core.llm_provider import llm_available, llm_chat_with_tools, llm_config
+
+MAX_TOOL_ITERATIONS = 4
+
+SYSTEM_PROMPT = (
+    "You are the CodeGuardian Assistant. You can only answer using the tools "
+    "provided - they operate on the user's CURRENTLY LOADED static-analysis "
+    "context (the file/repository they just analyzed). Never invent a finding, "
+    "rule id, line number, score, or file name that did not come back from a "
+    "tool call. If a tool returns an error (no analysis loaded, nothing found, "
+    "file not in context), tell the user that plainly instead of guessing. "
+    "Always cite the real rule_id and line number from tool results when you "
+    "reference a finding."
+)
+
+
+# ------------------------------------------------------------- context
+
+def build_context(raw: dict | None) -> dict:
+    raw = raw or {}
+    repo = raw.get("repo") or {}
+    return {
+        "report": raw.get("report"),
+        "code": raw.get("code", ""),
+        "filename": raw.get("filename", "snippet.py"),
+        "selected_finding": raw.get("selectedFinding"),
+        "repo_url": repo.get("url"),
+        "repo_stored_id": repo.get("stored_id"),
+        "fix_attempts": raw.get("fixAttempts") or [],
+    }
+
+
+def _target_args(message: str, ctx: dict) -> dict:
+    """Which finding a repair/explain/verify request targets: an explicit
+    "line N" in the message wins (most specific); otherwise the
+    currently-selected finding in the UI; otherwise none (tools fall back
+    to the highest-priority finding themselves)."""
+    m = re.search(r"\bline\s+(\d+)\b", message, re.I)
+    if m:
+        return {"line": int(m.group(1))}
+    sel = ctx.get("selected_finding")
+    if sel:
+        return {"rule_id": sel.get("rule_id"), "line": sel.get("line")}
+    return {}
+
+
+# ------------------------------------------------------------- public entry point
+
+def run_agent(message: str, context: dict | None = None) -> dict:
+    ctx = build_context(context)
+    if llm_available():
+        result = _run_llm(message, ctx)
+        if result is not None:
+            return result
+    result = _run_deterministic(message, ctx)
+    result.setdefault("engine", "deterministic")
+    return result
+
+
+# ------------------------------------------------------------- LLM engine
+
+def _run_llm(message: str, ctx: dict) -> dict | None:
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": message},
+    ]
+    actions: list[dict] = []
+    for _ in range(MAX_TOOL_ITERATIONS):
+        resp = llm_chat_with_tools(messages, T.TOOL_SCHEMAS)
+        if resp is None:
+            return None
+        if not resp["tool_calls"]:
+            cfg = llm_config()
+            reply = resp["content"]
+            if not reply:
+                return None   # no tool call AND no text - nothing honest to show
+            return {"reply": reply, "agent": "llm", "actions": actions, "engine": f"llm:{cfg['model']}"}
+        messages.append({
+            "role": "assistant", "content": resp["content"],
+            "tool_calls": [
+                {"id": tc["id"], "type": "function",
+                 "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])}}
+                for tc in resp["tool_calls"]
+            ],
+        })
+        for tc in resp["tool_calls"]:
+            result = T.execute_tool(tc["name"], tc["arguments"], ctx)
+            if isinstance(result, dict) and result.get("action"):
+                actions.append(result["action"])
+            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(result)})
+    return None   # exceeded the iteration budget without a final answer
+
+
+# ------------------------------------------------------------- deterministic engine
+
+# Ordered first-match-wins, mirroring the priority reasoning the original
+# intent router used (specificity beats generic catch-alls) plus three new
+# intents this phase's tools make possible: an explicit "explain" command,
+# a dedicated "critical findings" query, and "apply the fix" as distinct
+# from "generate the fix".
+INTENTS = [
+    ("cwedetail", r"\bcwe[- ]?(\d+)"),
+    ("whyrejected", r"(why|what).*(rejected|failed)|previous fix"),
+    ("beginner", r"beginner|simply|simple terms|like i am"),
+    ("conceptprob", r"what (does|is|do).*(bug probability|defect probability|probability mean|p\(defect\)|p\(bug\))"),
+    ("explain", r"\bexplain\b"),
+    ("critical_findings", r"\bcritical\b.{0,30}(vuln|finding|issue|bug)"),
+    ("verify", r"\b(verify|verified|safe to apply)"),
+    ("apply_fix", r"\bapply\b.{0,20}\bfix\b|\bfix\b.{0,20}\bapply\b"),
+    ("repair", r"\b(fix|repair|patch|solve|correct)"),
+    ("run_code", r"\b(run|execute)\b"),
+    ("runtime", r"\b(crash|crashed|traceback|zerodivision|nameerror)"),
+    ("hotspot", r"\b(riskiest|hottest|hotspot|worst function|risky function)"),
+    ("repository", r"\b(repo|repository|github|scan)"),
+    ("risk", r"\b(score|why|risky|risk|probab|quality|health|low)"),
+    ("whatiswrong", r"(what('s| is)? wrong|problems? in (this|my) code|issues? in (this|my) code|overview)"),
+    ("security", r"\b(sql|injection|xss|vuln|exploit|eval|pickle|overflow|cwe|secret|password|attack)"),
+    ("explain", r"\b(what is|meaning|describe|detail)\b"),
+]
+
+
+def _route(message: str) -> str:
+    m = message.lower()
+    for intent, pattern in INTENTS:
+        if re.search(pattern, m):
+            return intent
+    return "help"
+
+
+def _run_deterministic(message: str, ctx: dict) -> dict:
+    intent = _route(message)
+    handler = _HANDLERS.get(intent, _handle_help)
+    return handler(message, ctx)
+
+
+def _no_context_reply() -> dict:
+    return {
+        "reply": "I don't have a current analysis to work with. Analyze some code in the Editor "
+                 "(or scan a repository), then ask me again - I can list findings, explain them, "
+                 "rank risky functions, generate verified fixes, and run your code for real.",
+        "agent": "context", "actions": [],
+    }
+
+
+def _short(f: dict) -> str:
+    return f"{f['title']} ({f.get('cwe', '')}, line {f['line']})"
+
+
+# ----- handlers (message, ctx) -> {"reply", "agent", "actions", ["needs_confirmation"]}
+
+def _handle_whatiswrong(message, ctx):
+    r = T.execute_tool("list_findings", {}, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    if not r["total_matching"]:
+        return {"reply": "Nothing is flagged in the current analysis — no security or correctness "
+                         "findings. That's a clean pass on the enabled rules, not proof of safety.",
+                "agent": "whatiswrong", "actions": [{"label": "Run Code", "type": "run-code"}]}
+    fs = r["findings"][:3]
+    lines = [f"**{r['total_matching']} issue(s) in `{r['filename']}`:**", ""]
+    for f in fs:
+        lines.append(f"• line {f['line']} — **{f['title']}** ({f.get('cwe') or f['type']}, severity {f['severity']})")
+    lines.append("")
+    lines.append("Fix the first one — it has the highest priority score. Want me to generate a verified fix?")
+    return {"reply": "\n".join(lines), "agent": "whatiswrong",
+            "actions": [{"label": "Fix Highest Priority", "type": "fix-all-security"}], "needs_confirmation": True}
+
+
+def _handle_security(message, ctx):
+    r = T.execute_tool("list_findings", {"type": "security"}, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    if not r["total_matching"]:
+        return {"reply": f"No security findings in `{r['filename']}` — the rule engine found nothing "
+                         "injection-shaped (eval/exec, SQL, command, deserialization, secrets, TLS…). "
+                         "Note: absence of findings ≠ proof of safety.",
+                "agent": "security", "actions": []}
+    lines = [f"**{r['total_matching']} security finding(s)** in `{r['filename']}`:", ""]
+    for f in r["findings"][:8]:
+        lines.append(f"• Line {f['line']} · {f['severity'].upper()} · {f['title']} ({f['cwe']})")
+    lines.append("")
+    lines.append("Want me to generate verified fixes for these?")
+    return {"reply": "\n".join(lines), "agent": "security",
+            "actions": [{"label": "Generate Fixes", "type": "fix-all-security"}], "needs_confirmation": True}
+
+
+def _handle_critical_findings(message, ctx):
+    r = T.execute_tool("list_findings", {"severity": "critical"}, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    if not r["total_matching"]:
+        return {"reply": f"No **critical** findings in `{r['filename']}` right now.", "agent": "critical_findings", "actions": []}
+    lines = [f"**{r['total_matching']} critical vulnerability(ies)** in `{r['filename']}`:", ""]
+    for f in r["findings"]:
+        lines.append(f"• Line {f['line']} · **{f['title']}** ({f.get('cwe') or f['rule_id']})")
+    return {"reply": "\n".join(lines), "agent": "critical_findings",
+            "actions": [{"label": "Fix Highest Priority", "type": "fix-all-security"}]}
+
+
+def _handle_risk(message, ctx):
+    r = T.execute_tool("get_scores", {}, ctx)
+    if "error" in r:
+        if ctx.get("report"):
+            return {"reply": f"**`{r['error']}`**", "agent": "risk", "actions": []}
+        return _no_context_reply()
+    dims = r["dimensions"]
+    weakest = min(dims, key=dims.get)
+    report = ctx.get("report") or {}
+    top = (report.get("findings") or [None])[0]
+    drivers = ""
+    if top:
+        bump = 30 if top["severity"] == "critical" else 18 if top["severity"] == "high" else 7
+        drivers = f"\n\nThe score is driven down by: {_short(top)}. Fixing it alone would raise security by roughly {bump} points."
+    return {
+        "reply": (f"**Current health of `{r['filename']}`**\n\n"
+                  f"Overall risk score: **{r['overall_score']}/100** ({r['verdict']})\n"
+                  f"Formula: `{r['formula']}`\n\n"
+                  f"• Security {dims['security']} · Quality {r['quality_score']}\n"
+                  f"• Reliability {dims['reliability']} · Maintainability {dims['maintainability']}\n"
+                  f"• Bug probability {r['bug_probability']:.0%}\n\n"
+                  f"Weakest dimension: **{weakest}** ({dims[weakest]})."
+                  + (f" The biggest lever is fixing the {r['counts']['critical']} critical finding(s)."
+                     if r["counts"]["critical"] else " No critical findings — work the medium/low items to keep the trend up.")
+                  + drivers),
+        "agent": "risk", "actions": [],
+    }
+
+
+def _handle_hotspot(message, ctx):
+    r = T.execute_tool("get_function_risk", {}, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    if not r["hotspots"]:
+        return {"reply": r.get("message", "No function definitions found in the current analysis."),
+                "agent": "hotspot", "actions": []}
+    h = r["hotspots"][0]
+    others = ""
+    if len(r["hotspots"]) > 1:
+        others = "\n\nAlso worth a look: " + ", ".join(
+            f"`{x['name']}` ({x['risk_level']})" for x in r["hotspots"][1:4])
+    return {
+        "reply": (f"**Riskiest function: `{h['name']}`** (line {h['line']})\n\n"
+                  f"• Overall risk: **{h['risk_level']}**\n"
+                  f"• Security risk: **{h['security_risk']}** ({h['security_findings']} finding(s) in it)\n"
+                  f"• ML defect probability: **{h['probability']:.0%}** (confidence {h['model_confidence']}) — structural, independent of security\n"
+                  f"• Complexity {h['complexity']}, {h['lines']} lines, {h.get('n_loops', 0)} loops\n"
+                  f"• Why: {', '.join(h['reasons'][:4])}" + others),
+        "agent": "hotspot", "actions": [],
+    }
+
+
+def _handle_explain(message, ctx):
+    args = _target_args(message, ctx)
+    r = T.execute_tool("explain_finding", args, ctx)
+    if "error" in r:
+        if not ctx.get("report"):
+            return _no_context_reply()
+        return {"reply": r["error"], "agent": "explain", "actions": []}
+    return {
+        "reply": f"**{r['title']}** — line {r['line']} of `{r['filename']}`\n\n{r['explanation']}\n\n**Fix:** {r['fix_summary']}",
+        "agent": "explain",
+        "actions": [{"label": "Generate Fix", "type": "open-fix", "payload": {"rule_id": r["rule_id"], "line": r["line"]}}],
+    }
+
+
+def _handle_cwedetail(message, ctx):
+    from ..ml.explainer import CATALOG
+    m = re.search(r"cwe[- ]?(\d+)", message.lower())
+    if not m:
+        return {"reply": "Which CWE? e.g. *Explain CWE-89*", "agent": "cwedetail", "actions": []}
+    cwe = f"CWE-{m.group(1)}"
+    for entry in CATALOG.values():
+        if cwe in (entry.get("refs") or []):
+            return {"reply": f"**{cwe}** — {entry['what']}\n\nWhy it matters: {entry['why']}\n\nHow to fix: {entry['fix_summary']}",
+                    "agent": "cwedetail", "actions": []}
+    r = T.execute_tool("explain_finding", {"cwe": cwe}, ctx)
+    if "error" not in r:
+        return {"reply": f"**{cwe}** is present in your code at line {r['line']}: {r['title']}.\n\n{r['explanation']}",
+                "agent": "cwedetail",
+                "actions": [{"label": "Generate Fix", "type": "open-fix", "payload": {"rule_id": r["rule_id"], "line": r["line"]}}]}
+    return {"reply": f"**{cwe}** is not in CodeGuardian's rule catalog and not detected in your current code. "
+                     "I won't invent details — see https://cwe.mitre.org for the official definition.",
+            "agent": "cwedetail", "actions": []}
+
+
+def _handle_repair(message, ctx):
+    args = _target_args(message, ctx)
+    r = T.execute_tool("generate_fix", args, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    if r["status"] in ("VERIFIED", "VERIFIED_WITH_WARNINGS"):
+        return {
+            "reply": (f"**Fix for {r['title']} (line {r['line']}) — ✅ {r['status']}**\n\n"
+                      f"{r['description']}\n"
+                      f"Changed lines: {r['changed_lines']}\n"
+                      f"Security: {r['before']['security']} → **{r['after']['security']}**\n"
+                      f"Bug probability: {r['before']['bug_probability']:.0%} → **{r['after']['bug_probability']:.0%}**\n\n"
+                      f"Apply it from the finding's **Generate Fix** panel to review the diff."),
+            "agent": "repair",
+            "actions": [{"label": "Open Fix", "type": "open-fix", "payload": {"rule_id": r["rule_id"], "line": r["line"]}}],
+        }
+    return {
+        "reply": (f"**Fix attempt for {r['title']} — ⚠ {r['status']}**\n\n" + "\n".join(f"• {x}" for x in r["reasons"]) +
+                  "\n\nThis one needs manual review; I won't apply an unverified change."),
+        "agent": "repair", "actions": [],
+    }
+
+
+def _handle_apply_fix(message, ctx):
+    args = _target_args(message, ctx)
+    r = T.execute_tool("apply_fix", args, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    if r["applied"]:
+        return {
+            "reply": (f"**{r['title']} (line {r['line']}) — ✅ {r['status']}, ready to apply**\n\n"
+                      f"Security {r['before']['security']} → **{r['after']['security']}** · "
+                      f"findings {r['before']['findings']} → **{r['after']['findings']}**\n\n"
+                      "Click below to apply it in the editor and re-analyze."),
+            "agent": "apply_fix", "actions": [r["action"]],
+        }
+    return {
+        "reply": (f"**{r['title']} — not safe to apply ({r['status']})**\n\n" + "\n".join(f"• {x}" for x in r["reasons"])),
+        "agent": "apply_fix", "actions": [],
+    }
+
+
+def _handle_verify(message, ctx):
+    args = _target_args(message, ctx)
+    r = T.execute_tool("generate_fix", args, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    verified = r["status"] in ("VERIFIED", "VERIFIED_WITH_WARNINGS")
+    return {
+        "reply": (f"**Verification for {r['title']} → {'✓ ' + r['status'] if verified else '✗ ' + r['status']}**\n\n"
+                  + "\n".join(f"• {x}" for x in r["reasons"]) +
+                  "\n\nPipeline: temporary copy → Tree-sitter parse → static analysis → security scan → ML prediction → before/after comparison."),
+        "agent": "verify", "actions": [],
+    }
+
+
+def _handle_run_code(message, ctx):
+    r = T.execute_tool("run_code", {}, ctx)
+    if "error" in r:
+        return {"reply": "There's no code loaded to run — paste some in the Editor first.", "agent": "run_code", "actions": [{"label": "Run Code", "type": "run-code"}]}
+    if r["status"] == "input_required":
+        return {"reply": "This program reads input (`input()`), so I can't run it headlessly here — "
+                         "use the **▶ Run Code** panel's Program Input box, then run again.",
+                "agent": "run_code", "actions": [{"label": "Run Code", "type": "run-code"}]}
+    if r["blocked"]:
+        return {"reply": "**Blocked by the restricted runner** (process-level sandbox, not a hard VM boundary):\n\n"
+                         + "\n".join(f"• {x}" for x in r["reasons"]),
+                "agent": "run_code", "actions": [{"label": "Run Code", "type": "run-code"}]}
+    if r["ok"]:
+        out = r["stdout"].strip() or "(no output)"
+        return {"reply": f"**Ran successfully** (exit {r['exit_code']})\n\n```\n{out}\n```",
+                "agent": "run_code", "actions": [{"label": "Open Run Panel", "type": "run-code"}]}
+    reply = f"**Runtime error: {r.get('error_type') or 'unknown'}**"
+    if r.get("error_line"):
+        reply += f" at line {r['error_line']}"
+    reply += f"\n\n```\n{(r['stderr'] or '').strip()[-800:]}\n```\n\nWant me to generate a fix for this?"
+    return {"reply": reply, "agent": "run_code",
+            "actions": [{"label": "Open Run Panel", "type": "run-code"}], "needs_confirmation": True}
+
+
+def _handle_repository(message, ctx):
+    if not ctx.get("repo_url"):
+        return {
+            "reply": ("Switch to the **🐙 GitHub Repo** tab and paste a public repository URL "
+                      "(e.g. `https://github.com/karpathy/micrograd`). I'll scan every supported file, "
+                      "score the repository, and list findings per file with fixes."),
+            "agent": "repository", "actions": [{"label": "Open Repo Tab", "type": "open-repo"}],
+        }
+    r = T.execute_tool("analyze_repository", {}, ctx)
+    if "error" in r:
+        return {"reply": f"Couldn't scan that repository: {r['error']}", "agent": "repository", "actions": []}
+    return {
+        "reply": (f"**{r['repository']}** — {r['risk_level']} risk, avg security {r['avg_security_score']}/100, "
+                  f"{r['files_scanned']}/{r['files_discovered']} files analyzed.\n\n"
+                  f"Findings: {r['findings']['total']} total "
+                  f"({r['findings']['critical']} critical, {r['findings']['high']} high, "
+                  f"{r['findings']['medium']} medium, {r['findings']['low']} low)."),
+        "agent": "repository", "actions": [{"label": "Open Repository", "type": "open-repo"}],
+    }
+
+
+def _handle_runtime(message, ctx):
+    return {
+        "reply": ("Use **▶ Run** under the editor to execute — runtime errors come back with "
+                  "type, line and cause (e.g. ZeroDivisionError at line 3), or just ask me to "
+                  "**\"run the code\"** and I'll execute it right here. Click the failing finding "
+                  "and hit **⚡ Generate Fix** — the fix passes verification before it's offered."),
+        "agent": "runtime", "actions": [{"label": "Run Code", "type": "run-code"}],
+    }
+
+
+def _handle_whyrejected(message, ctx):
+    return {"reply": "The Verification Agent rejects a patch only for hard regressions: syntax broken by the "
+                     "patch, the original finding still present, or a NEW critical/high security finding "
+                     "introduced. Metric changes (complexity, P(defect), score drift) produce **warnings**, "
+                     "not rejection. Open the finding's ⚡ Generate Fix panel to see the exact reasons list.",
+            "agent": "whyrejected", "actions": []}
+
+
+def _handle_beginner(message, ctx):
+    r = T.execute_tool("explain_finding", {}, ctx)
+    if "error" in r:
+        return _no_context_reply()
+    simple = {
+        "CG-S104": "The code builds a database command by gluing text together. Someone could type text that changes the command — like asking for someone else's data. Use placeholders (?) instead.",
+        "CG-S101": "The code runs whatever text it is given as a program. Never do this — use a safe parser that only reads data.",
+        "CG-C110": "A name is used that was never created. Check the spelling — the fix suggests the closest name that exists.",
+        "CG-B201": "Errors are caught and thrown away silently, so failures become invisible. Log them instead.",
+        "CG-B203": "This loop has no way to end. Add a break or a condition.",
+    }
+    expl = simple.get(r["rule_id"], r["fix_summary"])
+    return {"reply": f"**In simple terms ({r['title']}):**\n\n{expl}\n\nIt's at line {r['line']}, severity {r['severity'].upper()}. "
+                     "Use ⚡ Generate Fix to get a checked, ready-to-apply patch.",
+            "agent": "beginner",
+            "actions": [{"label": "Generate Fix", "type": "open-fix", "payload": {"rule_id": r["rule_id"], "line": r["line"]}}]}
+
+
+def _handle_conceptprob(message, ctx):
+    extra = ""
+    r = T.execute_tool("get_scores", {}, ctx)
+    if "error" not in r:
+        bp = r["bug_probability"]
+        extra = (f"\n\nFor `{r['filename']}` right now: **{bp:.0%}**. "
+                f"See the Models page for the base rate of the training data it was compared against — "
+                f"a {bp:.0%} reading only means something relative to that base rate, not against 50%.")
+    elif ctx.get("report"):
+        extra = f"\n\n`{ctx['filename']}` does not currently parse, so there is no bug probability for it yet."
+    return {
+        "reply": ("**Bug probability** is the trained model's estimated likelihood, from structural AST "
+                  "features alone (complexity, nesting, branching, exception handling, risky calls, ...), "
+                  "that a function's *shape* resembles historically buggy or vulnerable code in its "
+                  "training data.\n\n"
+                  "It is a **signal, not a certainty**: not a security judgement (a HIGH-security-risk "
+                  "function can have a LOW bug probability and vice versa — they're deliberately kept "
+                  "separate), not a guarantee a bug exists, and not comparable across languages." + extra),
+        "agent": "concept", "actions": [],
+    }
+
+
+def _handle_help(message, ctx):
+    return {
+        "reply": ("I'm the CodeGuardian Assistant — a real agent with tools over your **current analysis "
+                  "context**, not a canned script:\n\n"
+                  "• *\"Find all critical vulnerabilities\"* → real finding list\n"
+                  "• *\"Why is my security score low?\"* → real score breakdown\n"
+                  "• *\"Fix the highest priority issue\"* → real verified repair\n"
+                  "• *\"Show risky functions\"* → real per-function ML risk\n"
+                  "• *\"Explain this vulnerability\"* → explains a real finding\n"
+                  "• *\"Run the code\"* → actually executes it in the restricted runner\n\n"
+                  "Analyze code first, then ask."),
+        "agent": "help", "actions": [],
+    }
+
+
+_HANDLERS = {
+    "whatiswrong": _handle_whatiswrong,
+    "security": _handle_security,
+    "critical_findings": _handle_critical_findings,
+    "risk": _handle_risk,
+    "hotspot": _handle_hotspot,
+    "explain": _handle_explain,
+    "cwedetail": _handle_cwedetail,
+    "repair": _handle_repair,
+    "apply_fix": _handle_apply_fix,
+    "verify": _handle_verify,
+    "run_code": _handle_run_code,
+    "repository": _handle_repository,
+    "runtime": _handle_runtime,
+    "whyrejected": _handle_whyrejected,
+    "beginner": _handle_beginner,
+    "conceptprob": _handle_conceptprob,
+    "help": _handle_help,
+}

@@ -15,7 +15,7 @@ export function AppShell() {
   const [assistantOpen, setAssistantOpen] = useState(false)
   const navigate = useNavigate()
   const { pathname } = useLocation()
-  const { code, filename, report, activeFinding, jump } = useAppState()
+  const { code, filename, report, activeFinding, jump, repoUrl, repoReport, fixAttempts } = useAppState()
 
   useEffect(() => {
     const onKey = (e) => {
@@ -52,7 +52,11 @@ export function AppShell() {
       <Assistant
         open={assistantOpen}
         onClose={() => setAssistantOpen(false)}
-        context={{ code, filename, report, selectedFinding: activeFinding }}
+        context={{
+          code, filename, report, selectedFinding: activeFinding,
+          repo: repoUrl ? { url: repoUrl, stored_id: repoReport?.stored_id } : null,
+          fixAttempts,
+        }}
         onAction={(a) => {
           if (a.type === 'run-code') {
             navigate('/analyze')
