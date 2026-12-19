@@ -24,6 +24,7 @@ Platform (v2):
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile
@@ -37,6 +38,7 @@ from ..analysis.verify_fix import generate_and_verify, report_language
 from ..analysis.patch_model import DeterministicProposer, extract_local_context, find_overlapping
 from ..core.languages import PACKS
 from ..core import monitoring
+from ..core.middleware import run_code_enabled
 from ..ml.predictor import Predictor
 from ..samples import SAMPLES
 from .chat import respond as chat_respond
@@ -163,6 +165,7 @@ def health_ready():
         "status": "ready",
         "models": checks,
         "monitoring": monitoring.summarize(),
+        "run_code_enabled": run_code_enabled(),
     }
 
 
@@ -517,6 +520,12 @@ def chat(req: ChatRequest):
 
 @router.post("/code/run")
 def code_run(req: RunRequest):
+    if not run_code_enabled():
+        return JSONResponse(status_code=403, content={
+            "ok": False, "status": "disabled",
+            "detail": "Code execution is disabled in this deployment (CG_ENABLE_RUN_CODE=false). "
+                     "See docs/SECURITY.md for why, and how to enable it safely.",
+        })
     result = run_isolated(req.code, req.timeout, req.stdin)
     if result.get("stderr"):
         result["error"] = parse_traceback(result["stderr"])

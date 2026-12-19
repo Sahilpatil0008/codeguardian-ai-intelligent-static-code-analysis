@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/raw/
+data/processed/
+data/monitoring/
+data/codeguardian.db
+app/models/*/_smoke_test/
+.env
+.env.local
+tests/

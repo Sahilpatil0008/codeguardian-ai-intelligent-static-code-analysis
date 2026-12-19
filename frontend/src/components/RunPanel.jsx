@@ -12,6 +12,7 @@ const STATUS_META = {
   memory_limit:     ['▦ MEMORY LIMIT', 'warn'],
   output_limit:     ['▤ OUTPUT TRUNCATED', 'warn'],
   sandbox_error:    ['⛔ BLOCKED', 'err'],
+  disabled:         ['ⓘ RUN CODE DISABLED', 'info'],
 }
 
 /** Program Input + structured execution console (v13). `collapsible` is used
@@ -142,6 +143,11 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
               </button>
             </div>
           )}
+          {output.status === 'disabled' && (
+            <div className="run-inputreq">
+              <div className="detail-text">{output.detail}</div>
+            </div>
+          )}
           {output.status === 'input_error' && (
             <div className="run-inputreq warn">
               <div className="detail-text">
@@ -199,11 +205,13 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
             </div>
           )}
 
-          <div className="run-meta">
-            Exit code <b>{output.exit_code ?? '—'}</b> · Time <b>{output.execution_time ?? output.duration_s}s</b>
-            {output.memory_mb ? <> · Memory <b>{output.memory_mb} MB</b></> : null}
-            {output.status === 'success' && ' · completed successfully'}
-          </div>
+          {output.status !== 'disabled' && (
+            <div className="run-meta">
+              Exit code <b>{output.exit_code ?? '—'}</b> · Time <b>{output.execution_time ?? output.duration_s}s</b>
+              {output.memory_mb ? <> · Memory <b>{output.memory_mb} MB</b></> : null}
+              {output.status === 'success' && ' · completed successfully'}
+            </div>
+          )}
         </div>
       )}
 

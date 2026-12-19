@@ -1,4 +1,10 @@
-const BASE = ''
+// Empty by default: the app assumes it's served from the same origin as
+// the backend (true for the nginx.conf /api/ proxy in docker-compose, and
+// for local dev via Vite's own proxy). Set VITE_API_BASE_URL at BUILD time
+// (it's inlined into the static bundle, like any Vite env var - setting it
+// after a Vercel-style static build does nothing) for a split-origin
+// deployment, e.g. frontend on Vercel, backend on a separate host.
+const BASE = import.meta.env.VITE_API_BASE_URL || ''
 
 /** Single source of truth for error messages. NEVER render an error object directly. */
 export function normalizeError(error, fallback = 'An unexpected error occurred.') {
@@ -129,6 +135,12 @@ export async function runCode(code, timeout = 5, stdin = null) {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
+    if (res.status === 403 && body.status === 'disabled') {
+      // a plain, expected deployment state (CG_ENABLE_RUN_CODE=false) -
+      // not an error, so it flows through as a normal result for RunPanel
+      // to render calmly instead of as a thrown exception.
+      return body
+    }
     throw new Error(normalizeError(body.detail || body, 'Execution failed — the backend returned an error.'))
   }
   const data = await res.json().catch(() => null)

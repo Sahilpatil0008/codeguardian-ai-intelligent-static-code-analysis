@@ -27,6 +27,7 @@ from ..core.quality import compute_quality
 from ..core.risk import overall_risk
 from ..api import github_scan as gs
 from ..api.runner import run_isolated
+from ..core.middleware import run_code_enabled
 
 MAX_LISTED_FINDINGS = 20
 MAX_OUTPUT_CHARS = 2000
@@ -204,6 +205,8 @@ def analyze_repository(args: dict, ctx: dict) -> dict:
 
 
 def run_code(args: dict, ctx: dict) -> dict:
+    if not run_code_enabled():
+        return {"error": "Code execution is disabled in this deployment (CG_ENABLE_RUN_CODE=false)."}
     code = ctx.get("code")
     if not code:
         return {"error": "No code is currently loaded to run."}

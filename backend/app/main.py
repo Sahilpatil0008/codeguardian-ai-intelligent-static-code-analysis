@@ -1,6 +1,7 @@
 """CodeGuardian AI - FastAPI application entrypoint."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -15,7 +16,10 @@ _BACKEND_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(_BACKEND_DIR / ".env")
 load_dotenv(_BACKEND_DIR.parent / ".env")
 
+from .core.middleware import RateLimitMiddleware, RequestSizeLimitMiddleware, configure_logging
 from .api.routes import router
+
+configure_logging()
 
 app = FastAPI(
     title="CodeGuardian AI",
@@ -23,12 +27,19 @@ app = FastAPI(
     version="1.0.0",
 )
 
+# CG_CORS_ORIGINS: comma-separated allowlist for production (e.g. the real
+# frontend origin). Defaults to "*" so local dev / docker-compose work with
+# zero config - set this explicitly before exposing the API publicly.
+_cors_origins = os.environ.get("CG_CORS_ORIGINS", "*")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["*"] if _cors_origins == "*" else [o.strip() for o in _cors_origins.split(",") if o.strip()],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.add_middleware(RequestSizeLimitMiddleware, max_bytes=int(os.environ.get("CG_MAX_REQUEST_BYTES", "0")) or None)
+app.add_middleware(RateLimitMiddleware, per_minute=int(os.environ.get("CG_RATE_LIMIT_PER_MINUTE", "0")) or None)
 
 app.include_router(router)
 

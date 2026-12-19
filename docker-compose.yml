@@ -1,21 +1,94 @@
+# CodeGuardian AI - local full-stack compose (Phase 8).
+#
+# Quick start:
+#   cp .env.example .env    # fill in whatever optional vars you want
+#   docker compose up --build
+#   open http://localhost:5173
+#
+# `backend-runner` is an OPTIONAL, separately-hardened alternative to
+# `backend` for deployments that want Run Code enabled safely - see
+# docs/SECURITY.md. It is not started by default (profile: hardened):
+#   docker compose --profile hardened up backend-runner
+
 services:
   backend:
     build: ./backend
     container_name: codeguardian-api
     ports:
       - "8000:8000"
+    environment:
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-}
+      - LLM_MODEL=${LLM_MODEL:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - CG_CORS_ORIGINS=${CG_CORS_ORIGINS:-*}
+      - CG_DB_PATH=/app/data/codeguardian.db
+      - CG_ENABLE_RUN_CODE=${CG_ENABLE_RUN_CODE:-true}
+      - CG_MAX_REQUEST_BYTES=${CG_MAX_REQUEST_BYTES:-2000000}
+      - CG_RATE_LIMIT_PER_MINUTE=${CG_RATE_LIMIT_PER_MINUTE:-120}
+      - CG_LOG_LEVEL=${CG_LOG_LEVEL:-INFO}
+      - CG_REPO_MAX_FILES=${CG_REPO_MAX_FILES:-100000}
+      - CG_REPO_SCAN_SECONDS=${CG_REPO_SCAN_SECONDS:-240}
+    volumes:
+      - codeguardian-data:/app/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health/ready', timeout=4).status == 200 else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 10s
 
   frontend:
     build: ./frontend
     container_name: codeguardian-dashboard
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
-      - "5173:80"
+      - "5173:8080"
     restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # Optional, hardened Run Code deployment target (docs/SECURITY.md).
+  # Same image as `backend`, but locked down at the container level:
+  # read-only root filesystem (a tmpfs covers the one writable path the
+  # app needs), every Linux capability dropped, no new privileges, and
+  # hard process/memory/CPU ceilings. This does NOT automatically receive
+  # traffic from the `frontend` service - route /api/code/run to this
+  # service specifically at your reverse proxy if you want Run Code
+  # enabled in a real deployment; everything else should keep going to
+  # the plain `backend` service with CG_ENABLE_RUN_CODE=false.
+  # ------------------------------------------------------------------
+  backend-runner:
+    build: ./backend
+    container_name: codeguardian-runner
+    profiles: ["hardened"]
+    environment:
+      - CG_ENABLE_RUN_CODE=true
+      - CG_DB_PATH=/app/data/codeguardian.db
+      - CG_CORS_ORIGINS=${CG_CORS_ORIGINS:-*}
+      - CG_LOG_LEVEL=${CG_LOG_LEVEL:-INFO}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /app/data:size=16m
+    cap_drop: ["ALL"]
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: "1.0"
+    ports:
+      - "8001:8000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health/ready', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  codeguardian-data:

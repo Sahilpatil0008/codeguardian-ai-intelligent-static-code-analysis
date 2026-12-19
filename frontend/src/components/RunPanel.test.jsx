@@ -60,6 +60,20 @@ describe('RunPanel - P0 bug #1 (inline Run Code panel, Program Input)', () => {
     expect(screen.getByText('Technical details (traceback)')).toBeInTheDocument()
   })
 
+  it('shows a plain disabled notice (not an error) when the backend has Run Code turned off', async () => {
+    runCodeMock.mockResolvedValue({
+      ok: false, status: 'disabled',
+      detail: 'Code execution is disabled in this deployment (CG_ENABLE_RUN_CODE=false). See docs/SECURITY.md for why, and how to enable it safely.',
+    })
+    render(<RunPanel code='print(1)' filename="t.py" />)
+    fireEvent.click(screen.getByText('▶ Run Code'))
+
+    await waitFor(() => expect(screen.getByText(/RUN CODE DISABLED/)).toBeInTheDocument())
+    expect(screen.getByText(/CG_ENABLE_RUN_CODE=false/)).toBeInTheDocument()
+    // not rendered as a scary red error block
+    expect(screen.queryByText(/Execution failed/)).not.toBeInTheDocument()
+  })
+
   it('collapses by default when embedded (collapsible) and expands on Run Code', async () => {
     runCodeMock.mockResolvedValue({ status: 'success', ok: true, stdout: 'hi\n', stderr: '', exit_code: 0, execution_time: 0.01, memory_mb: 1 })
     render(<RunPanel code='print("hi")' filename="t.py" collapsible />)
