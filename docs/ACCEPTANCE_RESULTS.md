@@ -32,16 +32,20 @@ Phase 6/7's viva notes for why that check matters). Screenshots in
 
 ## What this run does NOT cover (disclosed, not hidden)
 
-- **Bug 4's closed status enum.** The original audit asked for a specific
-  enum (`ANALYZED/AVAILABLE/UNSUPPORTED/BINARY/TOO_LARGE/IGNORED/ERROR`)
-  for per-file repo status. `github_scan.py`'s `classify_file()` still
-  returns descriptive free-text strings (`"source"`, `"ignored directory"`,
-  `"large file (N KB...)"`, etc.) rather than that literal closed enum -
-  functionally equivalent (every state the enum names has a corresponding
-  real string, and the frontend already derives a type from it), but not
-  what was literally asked for. This was not changed this phase and is
-  called out explicitly in the final report's bug-by-bug accounting below,
-  not silently left out of this document.
+- **Bug 4's closed status enum - UPDATE (Phase 9b): closed in a follow-up
+  phase.** This document originally said `classify_file()`'s free-text
+  return value WAS the per-file status, and that no real closed enum
+  existed. That was an incomplete read of the file: `classify_file()`'s
+  string is actually just a human-readable "reason" (`"source"`,
+  `"ignored directory"`, etc.); a SEPARATE function, `_status_for()`
+  (added in Phase 3, before this document existed), already derived the
+  real closed-set status from it and exposed it via `file_status` in the
+  API, consumed correctly by the frontend's `STATUS_META`. The only actual
+  gap was that the seven values were loose Python string constants, not a
+  real `Enum` type - fixed in Phase 9b (`github_scan.FileStatus(str,
+  Enum)`), with a new exhaustive test (`test_file_status_is_a_real_closed_
+  enum_exactly_seven_values`) asserting every status a real scan produces,
+  over a real HTTP round-trip, is one of exactly these seven values.
 - **CVEfixes-trained Python/JS models.** Phase 7b (real-data training for
   Python/JavaScript) has not run yet - the download was still in progress,
   untouched, during this entire phase (see the final report for its

@@ -755,6 +755,48 @@ def test_file_status_covers_every_discovered_file_with_the_seven_statuses(monkey
     assert fs["node_modules/dep.js"]["content_available"] is False
 
 
+def test_file_status_is_a_real_closed_enum_exactly_seven_values(monkeypatch):
+    """Phase 9b: classify_file()'s free-text label is a human-readable
+    'reason', never the status itself - the actual per-file `status` is
+    github_scan.FileStatus, a real Python Enum (not loose string
+    constants), and every status returned by a real scan - across every
+    kind of file this fixture can produce - must be one of EXACTLY its
+    seven members. A future code change that returns some eighth string by
+    accident fails this test, not just the handful of per-file assertions
+    in the test above."""
+    assert {m.value for m in gs.FileStatus} == {
+        "ANALYZED", "AVAILABLE", "UNSUPPORTED", "BINARY", "TOO_LARGE", "IGNORED", "ERROR",
+    }
+    assert all(isinstance(m, str) for m in gs.FileStatus), "must serialize as a plain JSON string, not a custom object"
+
+    meta = {"name": "b", "owner": "a", "private": False, "default_branch": "main",
+            "description": "", "stars": 0, "kb_size": 1, "archived": False}
+    monkeypatch.setattr(gs, "repository_metadata", lambda o, r: meta)
+    files = {
+        "a-b-main/app.py": "x = 1\n",
+        "a-b-main/README.md": "docs",
+        "a-b-main/config.yaml": "k: v",
+        "a-b-main/data.weird": "some unrecognised text format\n",
+        "a-b-main/img.png": "\x89PNG\r\n\x1a\n" + "A" * 50,
+        "a-b-main/huge.py": "x = 1\n" * 200_000,
+        "a-b-main/node_modules/dep.js": "var x\n",
+    }
+    monkeypatch.setattr(gs, "download_tarball", lambda o, r, ref: _make_tar(files))
+    scan = gs.scan_repository("https://github.com/a/b", max_files=1000)
+
+    allowed = {m.value for m in gs.FileStatus}
+    seen = {entry["status"] for entry in scan["file_status"].values()}
+    assert seen, "the fixture must actually produce file_status entries, or this assertion is vacuous"
+    assert seen <= allowed, f"status value(s) outside the closed enum: {seen - allowed}"
+
+    # the raw HTTP response (JSON) must carry the same plain strings, not a
+    # custom-object repr leaking through FastAPI's encoder
+    r = client.post("/api/analyze/github", json={"url": "https://github.com/a/b", "max_files": 1000})
+    body_statuses = {v["status"] for v in r.json()["file_status"].values()}
+    assert body_statuses <= allowed
+    assert all(isinstance(s, str) for s in body_statuses)
+
+
 def test_error_status_still_has_content_available(monkeypatch):
     """Regression for the exact bug the spec calls out: 'not analyzed does NOT
     mean content unavailable'. A file that crashes the analyzer must still be

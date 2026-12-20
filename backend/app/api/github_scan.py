@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timezone
+from enum import Enum
 
 from .. import storage
 from ..core.languages import PACKS
@@ -326,32 +327,36 @@ def _viewable_text(label: str) -> bool:
     return label != "asset" and not label.startswith("ignored")
 
 
-# Explicit per-file status enum surfaced to the UI (spec Part 13): analysis
-# state and content state are tracked separately so "not analyzed" never
-# reads as "content unavailable".
-STATUS_ANALYZED = "ANALYZED"
-STATUS_AVAILABLE = "AVAILABLE"
-STATUS_UNSUPPORTED = "UNSUPPORTED"
-STATUS_BINARY = "BINARY"
-STATUS_TOO_LARGE = "TOO_LARGE"
-STATUS_IGNORED = "IGNORED"
-STATUS_ERROR = "ERROR"
+# Explicit per-file status enum surfaced to the UI (spec Part 13; closed set
+# made a real enum in Phase 9b): analysis state and content state are
+# tracked separately so "not analyzed" never reads as "content unavailable".
+# A real `Enum` (not loose string constants) means every caller is checked
+# against exactly these seven members - nothing else can silently appear in
+# an API response, and tests/test_github_v3.py locks that in exhaustively.
+class FileStatus(str, Enum):
+    ANALYZED = "ANALYZED"
+    AVAILABLE = "AVAILABLE"
+    UNSUPPORTED = "UNSUPPORTED"
+    BINARY = "BINARY"
+    TOO_LARGE = "TOO_LARGE"
+    IGNORED = "IGNORED"
+    ERROR = "ERROR"
 
 
-def _status_for(label: str, analyzed: bool, errored: bool) -> str:
+def _status_for(label: str, analyzed: bool, errored: bool) -> FileStatus:
     if errored:
-        return STATUS_ERROR
+        return FileStatus.ERROR
     if analyzed:
-        return STATUS_ANALYZED
+        return FileStatus.ANALYZED
     if label in ("source", "configuration", "documentation", "data"):
-        return STATUS_AVAILABLE
+        return FileStatus.AVAILABLE
     if label == "asset":
-        return STATUS_BINARY
+        return FileStatus.BINARY
     if label.startswith("large"):
-        return STATUS_TOO_LARGE
+        return FileStatus.TOO_LARGE
     if label.startswith("ignored"):
-        return STATUS_IGNORED
-    return STATUS_UNSUPPORTED
+        return FileStatus.IGNORED
+    return FileStatus.UNSUPPORTED
 
 
 def build_file_status(tree_paths: dict[str, str], analyzed: set[str], errored: set[str],
@@ -804,7 +809,7 @@ def retry_failed_files_stream(repo_id: int, predictor: Predictor | None = None, 
                 continue
 
             reason = file_status.get(path, {}).get("reason", "source")
-            file_status[path] = {"status": STATUS_ANALYZED, "reason": reason, "content_available": True}
+            file_status[path] = {"status": FileStatus.ANALYZED, "reason": reason, "content_available": True}
             c = report["summary"]["counts"]
             files_by_path[path] = {
                 "file": path, "language": report["language"], "risk_level": report["summary"]["risk_level"],
