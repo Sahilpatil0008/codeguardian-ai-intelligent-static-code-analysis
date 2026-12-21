@@ -227,7 +227,79 @@ function LanguageModelCard({ display, card }) {
       {m.feature_importance_note && (
         <p className="text-xs text-dim">{m.feature_importance_note}</p>
       )}
+
+      {Array.isArray(card.candidate_versions) && card.candidate_versions.length > 0 && (
+        <div className="space-y-3 border-t border-dashed border-border pt-3">
+          <p className="text-xs font-medium uppercase tracking-wide text-dim">
+            Candidate model(s) - registered, not yet active
+          </p>
+          {card.candidate_versions.map((cv) => (
+            <CandidateModelCard key={cv.version} display={display} candidate={cv} />
+          ))}
+        </div>
+      )}
     </div>
+  )
+}
+
+/** A trained-but-not-yet-served model version (registry.json lists it, but
+ * "active" still points elsewhere pending human review of its real
+ * metrics) - same honest-numbers rendering as the active card, with a
+ * visible "pending review" badge so it's never mistaken for what's live. */
+function CandidateModelCard({ display, candidate }) {
+  const m = candidate.metrics || {}
+  return (
+    <Card className="border-dashed">
+      <CardHeader
+        title={`${display} - ${candidate.version}`}
+        subtitle={candidate.data_source}
+      />
+      <CardBody className="space-y-3">
+        <Badge tone="warning">{candidate.status}</Badge>
+        {m.dataset && (
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <Stat label="Total samples" value={m.dataset.total} />
+            <Stat label="Vulnerable" value={m.dataset.vulnerable} />
+            <Stat label="Clean" value={m.dataset.clean} />
+            <Stat label="Projects" value={m.dataset.projects} />
+          </div>
+        )}
+        {m.test && (
+          <div className="w-full overflow-x-auto">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="text-xs uppercase tracking-wide text-dim">
+                  {METRIC_LABELS.filter((k) => m.test?.[k] != null).map((k) => (
+                    <th key={k} className={`px-3 py-2 text-right ${HEADLINE_METRICS.has(k) ? 'text-text' : 'text-dim'}`}>{k}</th>
+                  ))}
+                  <th className="px-3 py-2 text-right">samples</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="border-t border-border">
+                  {METRIC_LABELS.filter((k) => m.test?.[k] != null).map((k) => (
+                    <td key={k} className={`px-3 py-2 text-right tabular-nums ${HEADLINE_METRICS.has(k) ? 'font-semibold text-text' : 'text-dim'}`}>
+                      {m.test[k] != null ? m.test[k].toFixed(3) : '—'}
+                    </td>
+                  ))}
+                  <td className="px-3 py-2 text-right tabular-nums">{m.test.samples ?? '—'}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+        {m.paired_accuracy?.paired_accuracy != null && (
+          <p className="text-xs text-muted">
+            Paired accuracy (vulnerable scored above its own fixed twin): {(m.paired_accuracy.paired_accuracy * 100).toFixed(1)}%
+            {' '}over {m.paired_accuracy.pairs_evaluated} pair(s).
+          </p>
+        )}
+        <p className="text-xs text-dim">
+          Not served yet - the active model for {display} is still the one above. This card exists so the
+          real numbers can be reviewed before anything is switched over.
+        </p>
+      </CardBody>
+    </Card>
   )
 }
 

@@ -658,6 +658,7 @@ def samples():
 
 
 ML_SIGNAL_NOTE = "ML signal, not proof of a bug - a high score means structurally similar to past vulnerable/buggy code, not a guaranteed finding."
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 
 
 def _base_rate(dataset: dict) -> float | None:
@@ -668,10 +669,46 @@ def _base_rate(dataset: dict) -> float | None:
     return round(positives / total, 4) if positives is not None else None
 
 
+def _candidate_versions(lang: str) -> list[dict]:
+    """Registered-but-not-active versions for this language (e.g. a newly
+    trained model still pending review before registry.json's "active"
+    pointer is deliberately flipped) - read straight from disk, never
+    through Predictor's loaded/served model, so listing them here can
+    never change what's actually served at inference time."""
+    cfg = _predictor.registry.get(lang) or {}
+    active = cfg.get("active")
+    out = []
+    for version in cfg.get("versions", []):
+        if version == active:
+            continue
+        metrics_path = MODELS_DIR / lang / version / "metrics.json"
+        if not metrics_path.exists():
+            continue
+        try:
+            metrics = json.loads(metrics_path.read_text())
+        except Exception:
+            continue
+        manifest_path = MODELS_DIR / lang / version / "data_manifest.json"
+        manifest = {}
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text())
+            except Exception:
+                manifest = {}
+        out.append({
+            "version": version,
+            "status": "registered, not active yet - pending review",
+            "data_source": manifest.get("dataset_name") or metrics.get("dataset", {}).get("source"),
+            "metrics": metrics,
+            "feature_importance": metrics.get("feature_importance", []),
+        })
+    return out
+
+
 @router.get("/model/info")
 def model_info():
     comparison = None
-    comp_path = Path(__file__).resolve().parent.parent / "models" / "python" / "v1_synthetic" / "comparison.json"
+    comp_path = MODELS_DIR / "python" / "v1_synthetic" / "comparison.json"
     if comp_path.exists():
         try:
             comparison = json.loads(comp_path.read_text())
@@ -690,6 +727,7 @@ def model_info():
         "feature_importance": _predictor.importance,
         "comparison": comparison,
         "note": ML_SIGNAL_NOTE,
+        "candidate_versions": _candidate_versions("python"),
     }
     c_card = {
         "name": (f"{_predictor.c_metrics.get('model', 'ML model')} over Tree-sitter AST features (calibrated)"
@@ -723,6 +761,7 @@ def model_info():
         "feature_importance": _predictor.js_metrics.get("feature_importance", []),
         "comparison": None,
         "note": ML_SIGNAL_NOTE,
+        "candidate_versions": _candidate_versions("javascript"),
     }
     heuristic_card = {
         "name": "Heuristic structural scoring + Tree-sitter AST (no trained model for this language)",

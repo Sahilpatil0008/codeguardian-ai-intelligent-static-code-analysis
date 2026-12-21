@@ -110,8 +110,13 @@ def test_train_cli_smoke_writes_to_a_separate_dir_not_production():
     assert after == before, "a --smoke run must never modify the production model artifacts"
 
 
-def test_train_cli_rejects_javascript_until_data_exists():
+def test_train_cli_rejects_javascript_until_data_exists(monkeypatch, tmp_path):
+    """Forces the no-processed-parquet branch via PROCESSED_DIR - without
+    this, train() now finds the real cvefixes_javascript.parquet (Phase 7b
+    has since been trained for real) and actually retrains instead of
+    raising, which isn't what this test is checking."""
     from app.ml import train_cvefixes
+    monkeypatch.setattr(train_cvefixes, "PROCESSED_DIR", tmp_path)
     with pytest.raises(SystemExit, match="prepare_cvefixes"):
         train_cvefixes.train("javascript")
 

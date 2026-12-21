@@ -171,6 +171,60 @@ def test_model_info_endpoint_exposes_languages_structure():
     assert isinstance(body["languages"]["c"]["available"], bool)
 
 
+def test_model_info_candidate_versions_present_and_empty_until_registered():
+    """Phase 7b: candidate_versions is additive and read-only - present on
+    python/javascript cards, empty until registry.json actually lists a
+    non-active version, and never changes what Predictor serves live."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    client = TestClient(app)
+    r = client.get("/api/model/info")
+    body = r.json()
+    assert "candidate_versions" in body["languages"]["python"]
+    assert "candidate_versions" in body["languages"]["javascript"]
+    assert isinstance(body["languages"]["python"]["candidate_versions"], list)
+
+
+def test_candidate_versions_reads_registered_non_active_version_from_disk(tmp_path, monkeypatch):
+    """Exercises the real routes._candidate_versions against a fixture
+    registry + fixture model directory (via the monkeypatchable module-level
+    MODELS_DIR), rather than re-implementing its logic in the test."""
+    from app.api import routes
+
+    lang_dir = tmp_path / "python" / "v1_fixture_candidate"
+    lang_dir.mkdir(parents=True)
+    (lang_dir / "metrics.json").write_text(json.dumps({
+        "model": "XGBoost", "dataset": {"total": 10, "vulnerable": 4, "clean": 6},
+        "test": {"roc_auc": 0.7},
+    }))
+    (lang_dir / "data_manifest.json").write_text(json.dumps({"dataset_name": "FixtureSet"}))
+
+    monkeypatch.setattr(routes, "MODELS_DIR", tmp_path)
+    monkeypatch.setattr(routes._predictor, "registry", {
+        "python": {"active": "v1_synthetic", "versions": ["v1_synthetic", "v1_fixture_candidate"]}
+    })
+
+    out = routes._candidate_versions("python")
+
+    assert len(out) == 1
+    assert out[0]["version"] == "v1_fixture_candidate"
+    assert out[0]["data_source"] == "FixtureSet"
+    assert out[0]["metrics"]["test"]["roc_auc"] == 0.7
+    assert out[0]["status"] == "registered, not active yet - pending review"
+
+
+def test_candidate_versions_excludes_the_active_version():
+    """Real registry today (Phase 7b): python has v1_synthetic (active) AND
+    v1_cvefixes (registered, pending review) - the active one must never
+    appear in its own candidate list, since that list exists specifically
+    to show what ISN'T being served yet."""
+    from app.api import routes
+    versions = [c["version"] for c in routes._candidate_versions("python")]
+    active = routes._predictor.registry.get("python", {}).get("active")
+    assert active not in versions
+    assert "v1_cvefixes" in versions
+
+
 def test_languages_endpoint_exposes_ml_available_field():
     from fastapi.testclient import TestClient
     from app.main import app

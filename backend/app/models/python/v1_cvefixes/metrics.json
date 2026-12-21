@@ -1,0 +1,859 @@
+{
+  "model": "Random Forest",
+  "model_file": "model.pkl",
+  "best_params": {
+    "n_estimators": 600,
+    "max_depth": 8
+  },
+  "threshold": 0.18,
+  "task": "function-level vulnerability prediction (python)",
+  "dataset": {
+    "source": "CVEfixes v1.0.8 (Bhandari, Naseer, Moonen, PROMISE '21) - real CVE-fixing commits; before-fix functions labelled vulnerable, their own after-fix twin plus untouched same-file functions labelled clean",
+    "total": 11654,
+    "vulnerable": 2574,
+    "clean": 9080,
+    "projects": 411,
+    "split_method": "grouped by project AND chronological (oldest projects -> train, newest -> test; see grouped_chronological_split)",
+    "split_sizes": {
+      "train": 8519,
+      "val": 1752,
+      "test": 1383
+    },
+    "split_date_ranges": {
+      "train": [
+        "2001-07-23 00:21:39+00:00",
+        "2022-09-08 07:57:01-04:00"
+      ],
+      "val": [
+        "2022-09-16 16:34:51-04:00",
+        "2023-09-05 12:10:06+00:00"
+      ],
+      "test": [
+        "2023-09-11 20:41:25+01:00",
+        "2024-07-22 09:45:52+09:00"
+      ]
+    },
+    "dropped_unparseable_rows": 48
+  },
+  "features": 46,
+  "base_feature_order": [
+    "avg_ident_len",
+    "complexity",
+    "eval_exec_calls",
+    "graph_avg_fanout",
+    "graph_internal",
+    "graph_leaf_ratio",
+    "graph_leaves",
+    "graph_max_fanout",
+    "graph_nodes",
+    "has_mutable_default",
+    "identifiers",
+    "magic_numbers",
+    "max_nesting",
+    "n_asserts",
+    "n_attributes",
+    "n_aug_assign",
+    "n_await",
+    "n_bool_ops",
+    "n_branches",
+    "n_calls",
+    "n_compares",
+    "n_comprehensions",
+    "n_containers",
+    "n_decorators",
+    "n_del",
+    "n_except",
+    "n_global",
+    "n_imports",
+    "n_lambda",
+    "n_lines",
+    "n_literals",
+    "n_logging",
+    "n_loops",
+    "n_params",
+    "n_pass",
+    "n_raises",
+    "n_returns",
+    "n_strings",
+    "n_subscript",
+    "n_try",
+    "n_with",
+    "n_yield",
+    "shell_calls",
+    "short_idents",
+    "snake_case_ratio"
+  ],
+  "taint_feature_ablation": {
+    "baseline_pr_auc": 0.2308,
+    "candidates": [
+      {
+        "feature": "dangerous_sink_calls",
+        "pr_auc": 0.2335,
+        "kept": true
+      },
+      {
+        "feature": "param_reaches_sink",
+        "pr_auc": 0.2301,
+        "kept": false
+      },
+      {
+        "feature": "string_concat_into_call",
+        "pr_auc": 0.2288,
+        "kept": false
+      },
+      {
+        "feature": "input_to_conversion",
+        "pr_auc": 0.2308,
+        "kept": false
+      }
+    ],
+    "order": [
+      "dangerous_sink_calls"
+    ]
+  },
+  "validation_comparison": [
+    {
+      "model": "Logistic Regression",
+      "best_params": {
+        "C": 50.0
+      },
+      "threshold": 0.44,
+      "validation": {
+        "accuracy": 0.4663,
+        "precision": 0.2332,
+        "recall": 0.7175,
+        "f1": 0.352,
+        "roc_auc": 0.5742,
+        "pr_auc": 0.2605,
+        "mcc": 0.0995,
+        "brier": 0.2433,
+        "confusion_matrix": [
+          [
+            563,
+            835
+          ],
+          [
+            100,
+            254
+          ]
+        ],
+        "samples": 1752
+      }
+    },
+    {
+      "model": "Random Forest",
+      "best_params": {
+        "n_estimators": 600,
+        "max_depth": 8
+      },
+      "threshold": 0.48,
+      "validation": {
+        "accuracy": 0.5816,
+        "precision": 0.2628,
+        "recall": 0.5932,
+        "f1": 0.3643,
+        "roc_auc": 0.5896,
+        "pr_auc": 0.2623,
+        "mcc": 0.1386,
+        "brier": 0.2302,
+        "confusion_matrix": [
+          [
+            809,
+            589
+          ],
+          [
+            144,
+            210
+          ]
+        ],
+        "samples": 1752
+      }
+    },
+    {
+      "model": "XGBoost",
+      "best_params": {
+        "n_estimators": 400,
+        "max_depth": 4,
+        "learning_rate": 0.1
+      },
+      "threshold": 0.24,
+      "validation": {
+        "accuracy": 0.367,
+        "precision": 0.2172,
+        "recall": 0.8192,
+        "f1": 0.3434,
+        "roc_auc": 0.5468,
+        "pr_auc": 0.2312,
+        "mcc": 0.0676,
+        "brier": 0.222,
+        "confusion_matrix": [
+          [
+            353,
+            1045
+          ],
+          [
+            64,
+            290
+          ]
+        ],
+        "samples": 1752
+      }
+    }
+  ],
+  "test": {
+    "accuracy": 0.5676,
+    "precision": 0.2598,
+    "recall": 0.6223,
+    "f1": 0.3665,
+    "roc_auc": 0.6058,
+    "pr_auc": 0.2533,
+    "mcc": 0.1413,
+    "brier": 0.1574,
+    "confusion_matrix": [
+      [
+        612,
+        493
+      ],
+      [
+        105,
+        173
+      ]
+    ],
+    "samples": 1383
+  },
+  "test_brier_before_calibration": 0.233,
+  "test_brier_after_calibration": 0.1574,
+  "paired_accuracy": {
+    "pairs_evaluated": 239,
+    "paired_accuracy": 0.0586
+  },
+  "per_project_test_breakdown": [
+    {
+      "project": "ARPSyndicate/puncia",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "AUTOMATIC1111/stable-diffusion-webui",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "Cainor/Calendarinho",
+      "n": 6.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.8333
+    },
+    {
+      "project": "DarrenOfficial/dpaste",
+      "n": 6.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8333
+    },
+    {
+      "project": "FelixSchwarz/mjml-python",
+      "n": 14.0,
+      "vulnerable": 6.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "GaiZhenbiao/ChuanhuChatGPT",
+      "n": 8.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.625
+    },
+    {
+      "project": "Kludex/python-multipart",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8
+    },
+    {
+      "project": "Kozea/WeasyPrint",
+      "n": 15.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.4667
+    },
+    {
+      "project": "Mintplex-Labs/anything-llm",
+      "n": 4.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "NC3-LU/TestingPlatform",
+      "n": 18.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.2778
+    },
+    {
+      "project": "Open-MSS/MSS",
+      "n": 12.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.6667
+    },
+    {
+      "project": "ParisNeo/lollms",
+      "n": 56.0,
+      "vulnerable": 10.0,
+      "accuracy": 0.4464
+    },
+    {
+      "project": "ParisNeo/lollms-webui",
+      "n": 55.0,
+      "vulnerable": 7.0,
+      "accuracy": 0.4182
+    },
+    {
+      "project": "PrefectHQ/prefect",
+      "n": 57.0,
+      "vulnerable": 7.0,
+      "accuracy": 0.5614
+    },
+    {
+      "project": "Qiskit/qiskit-ibm-runtime",
+      "n": 13.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.4615
+    },
+    {
+      "project": "Redon-Tech/Redon-Hub",
+      "n": 10.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "TreyWW/MyFinances",
+      "n": 6.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "abetlen/llama-cpp-python",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8
+    },
+    {
+      "project": "adfinis/document-merge-service",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8
+    },
+    {
+      "project": "agronholm/cbor2",
+      "n": 13.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.6154
+    },
+    {
+      "project": "aio-libs/aiosmtpd",
+      "n": 9.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.5556
+    },
+    {
+      "project": "ansibleguy/webui",
+      "n": 24.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.7917
+    },
+    {
+      "project": "ansys/pyansys-geometry",
+      "n": 8.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.625
+    },
+    {
+      "project": "apache/arrow",
+      "n": 59.0,
+      "vulnerable": 21.0,
+      "accuracy": 0.5763
+    },
+    {
+      "project": "arc53/DocsGPT",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8
+    },
+    {
+      "project": "asterisk/asterisk",
+      "n": 2.0,
+      "vulnerable": 0.0,
+      "accuracy": 1.0
+    },
+    {
+      "project": "aws/sagemaker-python-sdk",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "benbusby/whoogle-search",
+      "n": 8.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.375
+    },
+    {
+      "project": "bentoml/BentoML",
+      "n": 18.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.6667
+    },
+    {
+      "project": "blakeblackshear/frigate",
+      "n": 8.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.375
+    },
+    {
+      "project": "bmaltais/kohya_ss",
+      "n": 89.0,
+      "vulnerable": 23.0,
+      "accuracy": 0.5506
+    },
+    {
+      "project": "canonical/netplan",
+      "n": 15.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "canonical/operator",
+      "n": 25.0,
+      "vulnerable": 7.0,
+      "accuracy": 0.56
+    },
+    {
+      "project": "chiefonboarding/ChiefOnboarding",
+      "n": 10.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "danswer-ai/danswer",
+      "n": 7.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.7143
+    },
+    {
+      "project": "dbt-labs/dbt-core",
+      "n": 4.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.75
+    },
+    {
+      "project": "dfir-iris/iris-evtx-module",
+      "n": 4.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "dgtlmoon/changedetection.io",
+      "n": 4.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.75
+    },
+    {
+      "project": "django-wiki/django-wiki",
+      "n": 9.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4444
+    },
+    {
+      "project": "element-hq/synapse",
+      "n": 18.0,
+      "vulnerable": 6.0,
+      "accuracy": 0.4444
+    },
+    {
+      "project": "esphome/esphome",
+      "n": 8.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "fonttools/fonttools",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "getsentry/sentry-python",
+      "n": 11.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.7273
+    },
+    {
+      "project": "home-assistant/core",
+      "n": 21.0,
+      "vulnerable": 6.0,
+      "accuracy": 0.6667
+    },
+    {
+      "project": "ijl/orjson",
+      "n": 13.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.9231
+    },
+    {
+      "project": "iterative/PyDrive2",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "jhpyle/docassemble",
+      "n": 15.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "jtesta/ssh-audit",
+      "n": 13.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.6154
+    },
+    {
+      "project": "jumpserver/jumpserver",
+      "n": 4.0,
+      "vulnerable": 2.0,
+      "accuracy": 1.0
+    },
+    {
+      "project": "jupyter-lsp/jupyterlab-lsp",
+      "n": 45.0,
+      "vulnerable": 5.0,
+      "accuracy": 0.7111
+    },
+    {
+      "project": "langchain-ai/langchain",
+      "n": 79.0,
+      "vulnerable": 21.0,
+      "accuracy": 0.5696
+    },
+    {
+      "project": "makeplane/plane",
+      "n": 17.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.4706
+    },
+    {
+      "project": "man-group/dtale",
+      "n": 53.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.434
+    },
+    {
+      "project": "materialsproject/pymatgen",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8
+    },
+    {
+      "project": "matthiask/html-sanitizer",
+      "n": 9.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.7778
+    },
+    {
+      "project": "mealie-recipes/mealie",
+      "n": 18.0,
+      "vulnerable": 5.0,
+      "accuracy": 0.6667
+    },
+    {
+      "project": "morpheus65535/bazarr",
+      "n": 8.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.125
+    },
+    {
+      "project": "netease-youdao/QAnything",
+      "n": 11.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.3636
+    },
+    {
+      "project": "paperless-ngx/paperless-ngx",
+      "n": 6.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "pdm-project/pdm",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.75
+    },
+    {
+      "project": "peering-manager/peering-manager",
+      "n": 5.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "piccolo-orm/piccolo",
+      "n": 23.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.6957
+    },
+    {
+      "project": "piccolo-orm/piccolo_admin",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "psf/black",
+      "n": 9.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.7778
+    },
+    {
+      "project": "py-pdf/pypdf",
+      "n": 11.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.6364
+    },
+    {
+      "project": "python-social-auth/social-app-django",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8
+    },
+    {
+      "project": "qdrant/qdrant",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "spbu-se/spbu_se_site",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.75
+    },
+    {
+      "project": "stitionai/devika",
+      "n": 21.0,
+      "vulnerable": 6.0,
+      "accuracy": 0.7143
+    },
+    {
+      "project": "widgetti/solara",
+      "n": 29.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.3448
+    },
+    {
+      "project": "xsuchy/templated-dictionary",
+      "n": 7.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.8571
+    },
+    {
+      "project": "zauberzeug/nicegui",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.75
+    },
+    {
+      "project": "zenml-io/zenml",
+      "n": 258.0,
+      "vulnerable": 56.0,
+      "accuracy": 0.562
+    }
+  ],
+  "feature_importance": [
+    {
+      "feature": "n_attributes",
+      "importance": 0.09067
+    },
+    {
+      "feature": "graph_internal",
+      "importance": 0.07221
+    },
+    {
+      "feature": "graph_nodes",
+      "importance": 0.06401
+    },
+    {
+      "feature": "graph_leaves",
+      "importance": 0.06369
+    },
+    {
+      "feature": "graph_leaf_ratio",
+      "importance": 0.05974
+    },
+    {
+      "feature": "n_calls",
+      "importance": 0.05902
+    },
+    {
+      "feature": "identifiers",
+      "importance": 0.05682
+    },
+    {
+      "feature": "avg_ident_len",
+      "importance": 0.05258
+    },
+    {
+      "feature": "snake_case_ratio",
+      "importance": 0.04316
+    },
+    {
+      "feature": "n_lines",
+      "importance": 0.04242
+    },
+    {
+      "feature": "graph_avg_fanout",
+      "importance": 0.04124
+    },
+    {
+      "feature": "n_strings",
+      "importance": 0.03731
+    },
+    {
+      "feature": "max_nesting",
+      "importance": 0.0356
+    },
+    {
+      "feature": "n_literals",
+      "importance": 0.03109
+    },
+    {
+      "feature": "graph_max_fanout",
+      "importance": 0.02676
+    },
+    {
+      "feature": "short_idents",
+      "importance": 0.01885
+    },
+    {
+      "feature": "n_compares",
+      "importance": 0.01852
+    },
+    {
+      "feature": "n_params",
+      "importance": 0.01794
+    },
+    {
+      "feature": "n_containers",
+      "importance": 0.01737
+    },
+    {
+      "feature": "complexity",
+      "importance": 0.01719
+    },
+    {
+      "feature": "magic_numbers",
+      "importance": 0.0161
+    },
+    {
+      "feature": "n_branches",
+      "importance": 0.014
+    },
+    {
+      "feature": "n_returns",
+      "importance": 0.01263
+    },
+    {
+      "feature": "n_subscript",
+      "importance": 0.01137
+    },
+    {
+      "feature": "n_with",
+      "importance": 0.01003
+    },
+    {
+      "feature": "dangerous_sink_calls",
+      "importance": 0.00948
+    },
+    {
+      "feature": "n_await",
+      "importance": 0.00679
+    },
+    {
+      "feature": "n_bool_ops",
+      "importance": 0.00587
+    },
+    {
+      "feature": "n_loops",
+      "importance": 0.00582
+    },
+    {
+      "feature": "n_raises",
+      "importance": 0.00552
+    },
+    {
+      "feature": "n_asserts",
+      "importance": 0.00476
+    },
+    {
+      "feature": "n_yield",
+      "importance": 0.00429
+    },
+    {
+      "feature": "n_logging",
+      "importance": 0.00379
+    },
+    {
+      "feature": "n_except",
+      "importance": 0.00342
+    },
+    {
+      "feature": "n_try",
+      "importance": 0.00329
+    },
+    {
+      "feature": "n_comprehensions",
+      "importance": 0.00282
+    },
+    {
+      "feature": "n_aug_assign",
+      "importance": 0.0026
+    },
+    {
+      "feature": "n_imports",
+      "importance": 0.00245
+    },
+    {
+      "feature": "n_pass",
+      "importance": 0.00206
+    },
+    {
+      "feature": "n_lambda",
+      "importance": 0.00192
+    },
+    {
+      "feature": "shell_calls",
+      "importance": 0.00192
+    },
+    {
+      "feature": "eval_exec_calls",
+      "importance": 0.00141
+    },
+    {
+      "feature": "n_del",
+      "importance": 0.00066
+    },
+    {
+      "feature": "n_global",
+      "importance": 0.00065
+    },
+    {
+      "feature": "has_mutable_default",
+      "importance": 0.00017
+    },
+    {
+      "feature": "n_decorators",
+      "importance": 0.0
+    }
+  ],
+  "feature_importance_note": null,
+  "training_seconds": 13.41,
+  "smoke": false
+}

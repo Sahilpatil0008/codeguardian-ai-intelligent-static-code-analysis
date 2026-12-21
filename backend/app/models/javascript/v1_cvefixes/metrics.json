@@ -1,0 +1,670 @@
+{
+  "model": "Logistic Regression",
+  "model_file": "model.pkl",
+  "best_params": {
+    "C": 0.1
+  },
+  "threshold": 0.21,
+  "task": "function-level vulnerability prediction (javascript)",
+  "dataset": {
+    "source": "CVEfixes v1.0.8 (Bhandari, Naseer, Moonen, PROMISE '21) - real CVE-fixing commits; before-fix functions labelled vulnerable, their own after-fix twin plus untouched same-file functions labelled clean",
+    "total": 13638,
+    "vulnerable": 3233,
+    "clean": 10405,
+    "projects": 550,
+    "split_method": "grouped by project AND chronological (oldest projects -> train, newest -> test; see grouped_chronological_split)",
+    "split_sizes": {
+      "train": 9611,
+      "val": 2063,
+      "test": 1964
+    },
+    "split_date_ranges": {
+      "train": [
+        "2008-05-18 14:41:38+00:00",
+        "2022-04-11 19:47:05+02:00"
+      ],
+      "val": [
+        "2022-04-28 15:15:45+01:00",
+        "2023-05-02 08:30:07+02:00"
+      ],
+      "test": [
+        "2023-05-10 11:06:26+00:00",
+        "2024-06-12 21:36:57-04:00"
+      ]
+    },
+    "dropped_unparseable_rows": 426
+  },
+  "features": 25,
+  "base_feature_order": [
+    "n_lines",
+    "n_params",
+    "complexity",
+    "n_branches",
+    "n_loops",
+    "n_returns",
+    "n_calls",
+    "n_bool_ops",
+    "n_compares",
+    "n_assignments",
+    "n_strings",
+    "n_template_strings",
+    "n_literals",
+    "n_try_catch",
+    "n_arrow_functions",
+    "max_nesting",
+    "graph_nodes",
+    "graph_leaves",
+    "graph_max_fanout",
+    "graph_avg_fanout",
+    "identifiers",
+    "avg_ident_len",
+    "camel_case_ratio",
+    "short_idents"
+  ],
+  "taint_feature_ablation": {
+    "baseline_pr_auc": 0.293,
+    "candidates": [
+      {
+        "feature": "dangerous_sink_calls",
+        "pr_auc": 0.2895,
+        "kept": false
+      },
+      {
+        "feature": "param_reaches_sink",
+        "pr_auc": 0.301,
+        "kept": true
+      },
+      {
+        "feature": "string_concat_into_call",
+        "pr_auc": 0.2832,
+        "kept": false
+      },
+      {
+        "feature": "input_to_conversion",
+        "pr_auc": 0.293,
+        "kept": false
+      }
+    ],
+    "order": [
+      "param_reaches_sink"
+    ]
+  },
+  "validation_comparison": [
+    {
+      "model": "Logistic Regression",
+      "best_params": {
+        "C": 0.1
+      },
+      "threshold": 0.46,
+      "validation": {
+        "accuracy": 0.4523,
+        "precision": 0.2892,
+        "recall": 0.7989,
+        "f1": 0.4246,
+        "roc_auc": 0.5901,
+        "pr_auc": 0.3156,
+        "mcc": 0.1267,
+        "brier": 0.2442,
+        "confusion_matrix": [
+          [
+            516,
+            1025
+          ],
+          [
+            105,
+            417
+          ]
+        ],
+        "samples": 2063
+      }
+    },
+    {
+      "model": "Random Forest",
+      "best_params": {
+        "n_estimators": 300,
+        "max_depth": 8
+      },
+      "threshold": 0.05,
+      "validation": {
+        "accuracy": 0.253,
+        "precision": 0.253,
+        "recall": 1.0,
+        "f1": 0.4039,
+        "roc_auc": 0.5487,
+        "pr_auc": 0.2926,
+        "mcc": 0.0,
+        "brier": 0.2412,
+        "confusion_matrix": [
+          [
+            0,
+            1541
+          ],
+          [
+            0,
+            522
+          ]
+        ],
+        "samples": 2063
+      }
+    },
+    {
+      "model": "XGBoost",
+      "best_params": {
+        "n_estimators": 700,
+        "max_depth": 6,
+        "learning_rate": 0.05
+      },
+      "threshold": 0.07,
+      "validation": {
+        "accuracy": 0.2981,
+        "precision": 0.2568,
+        "recall": 0.9368,
+        "f1": 0.4031,
+        "roc_auc": 0.5429,
+        "pr_auc": 0.2891,
+        "mcc": 0.0302,
+        "brier": 0.2179,
+        "confusion_matrix": [
+          [
+            126,
+            1415
+          ],
+          [
+            33,
+            489
+          ]
+        ],
+        "samples": 2063
+      }
+    }
+  ],
+  "test": {
+    "accuracy": 0.4649,
+    "precision": 0.1767,
+    "recall": 0.5689,
+    "f1": 0.2696,
+    "roc_auc": 0.5099,
+    "pr_auc": 0.1875,
+    "mcc": 0.0091,
+    "brier": 0.1505,
+    "confusion_matrix": [
+      [
+        719,
+        904
+      ],
+      [
+        147,
+        194
+      ]
+    ],
+    "samples": 1964
+  },
+  "test_brier_before_calibration": 0.238,
+  "test_brier_after_calibration": 0.1505,
+  "paired_accuracy": {
+    "pairs_evaluated": 238,
+    "paired_accuracy": 0.1092
+  },
+  "per_project_test_breakdown": [
+    {
+      "project": "AmauriC/tarteaucitron.js",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.6
+    },
+    {
+      "project": "Enalean/tuleap",
+      "n": 38.0,
+      "vulnerable": 14.0,
+      "accuracy": 0.4211
+    },
+    {
+      "project": "GladysAssistant/Gladys",
+      "n": 2.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.0
+    },
+    {
+      "project": "HAWK-Digital-Environments/HAWKI",
+      "n": 626.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "HumanSignal/label-studio",
+      "n": 4.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.75
+    },
+    {
+      "project": "Intermesh/groupoffice",
+      "n": 5.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "Mintplex-Labs/anything-llm",
+      "n": 144.0,
+      "vulnerable": 30.0,
+      "accuracy": 0.4653
+    },
+    {
+      "project": "PlaidWeb/webmention.js",
+      "n": 14.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.6429
+    },
+    {
+      "project": "TablePress/TablePress",
+      "n": 10.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "XjSv/Cooked",
+      "n": 9.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.2222
+    },
+    {
+      "project": "ZelnickB/mit-identibot",
+      "n": 2.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.0
+    },
+    {
+      "project": "advplyr/audiobookshelf",
+      "n": 53.0,
+      "vulnerable": 19.0,
+      "accuracy": 0.566
+    },
+    {
+      "project": "ansibleguy/webui",
+      "n": 4.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.25
+    },
+    {
+      "project": "avo-hq/avo",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.2
+    },
+    {
+      "project": "awslabs/sandbox-accounts-for-events",
+      "n": 15.0,
+      "vulnerable": 6.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "brix/crypto-js",
+      "n": 36.0,
+      "vulnerable": 15.0,
+      "accuracy": 0.5556
+    },
+    {
+      "project": "browserify/browserify-sign",
+      "n": 9.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.5556
+    },
+    {
+      "project": "chaijs/get-func-name",
+      "n": 5.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.2
+    },
+    {
+      "project": "contao/contao",
+      "n": 29.0,
+      "vulnerable": 6.0,
+      "accuracy": 0.4483
+    },
+    {
+      "project": "crafatar/crafatar",
+      "n": 31.0,
+      "vulnerable": 9.0,
+      "accuracy": 0.2903
+    },
+    {
+      "project": "decidim/decidim",
+      "n": 14.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.7143
+    },
+    {
+      "project": "denoland/deno",
+      "n": 2.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "expressjs/express",
+      "n": 12.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.4167
+    },
+    {
+      "project": "fastify/fastify-secure-session",
+      "n": 8.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.25
+    },
+    {
+      "project": "fastify/fastify-swagger-ui",
+      "n": 6.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.8333
+    },
+    {
+      "project": "filips123/PWAsForFirefox",
+      "n": 9.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.5556
+    },
+    {
+      "project": "fobybus/social-media-skeleton",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 1.0
+    },
+    {
+      "project": "franciscop/translate",
+      "n": 11.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.7273
+    },
+    {
+      "project": "freescout-help-desk/freescout",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.25
+    },
+    {
+      "project": "froxlor/Froxlor",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.0
+    },
+    {
+      "project": "giggio/node-chromedriver",
+      "n": 13.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.6923
+    },
+    {
+      "project": "gurgunday/ghtml",
+      "n": 3.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.6667
+    },
+    {
+      "project": "hoppscotch/hoppscotch-extension",
+      "n": 6.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.1667
+    },
+    {
+      "project": "indico/indico",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.2
+    },
+    {
+      "project": "indutny/node-ip",
+      "n": 7.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4286
+    },
+    {
+      "project": "instantsoft/icms2",
+      "n": 52.0,
+      "vulnerable": 13.0,
+      "accuracy": 0.4615
+    },
+    {
+      "project": "it-novum/openITCOCKPIT",
+      "n": 7.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.2857
+    },
+    {
+      "project": "jucktnich/meldekarten-generator",
+      "n": 9.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.3333
+    },
+    {
+      "project": "kalcaddle/kodbox",
+      "n": 30.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.5667
+    },
+    {
+      "project": "kanboard/kanboard",
+      "n": 28.0,
+      "vulnerable": 14.0,
+      "accuracy": 0.3929
+    },
+    {
+      "project": "keystonejs/keystone",
+      "n": 6.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.3333
+    },
+    {
+      "project": "koajs/cors",
+      "n": 10.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "librespeed/speedtest",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "livewire/livewire",
+      "n": 33.0,
+      "vulnerable": 11.0,
+      "accuracy": 0.4242
+    },
+    {
+      "project": "louislam/uptime-kuma",
+      "n": 13.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.7692
+    },
+    {
+      "project": "matrix-org/matrix-appservice-irc",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.2
+    },
+    {
+      "project": "medikoo/es5-ext",
+      "n": 12.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.5833
+    },
+    {
+      "project": "mickhansen/dottie.js",
+      "n": 5.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.2
+    },
+    {
+      "project": "micromatch/braces",
+      "n": 6.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "morethanwords/tweb",
+      "n": 98.0,
+      "vulnerable": 25.0,
+      "accuracy": 0.5408
+    },
+    {
+      "project": "nautobot/nautobot",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.2
+    },
+    {
+      "project": "netdisco/netdisco",
+      "n": 4.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.25
+    },
+    {
+      "project": "node-saml/node-saml",
+      "n": 3.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.3333
+    },
+    {
+      "project": "node-saml/xml-crypto",
+      "n": 43.0,
+      "vulnerable": 14.0,
+      "accuracy": 0.3953
+    },
+    {
+      "project": "nodejs/import-in-the-middle",
+      "n": 7.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.5714
+    },
+    {
+      "project": "npm/node-semver",
+      "n": 33.0,
+      "vulnerable": 10.0,
+      "accuracy": 0.5152
+    },
+    {
+      "project": "pimcore/admin-ui-classic-bundle",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "pimcore/customer-data-framework",
+      "n": 13.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.2308
+    },
+    {
+      "project": "protobufjs/protobuf.js",
+      "n": 9.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.4444
+    },
+    {
+      "project": "pterodactyl/panel",
+      "n": 4.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "pubnub/javascript",
+      "n": 163.0,
+      "vulnerable": 21.0,
+      "accuracy": 0.3436
+    },
+    {
+      "project": "shime/find-exec",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "sidekiq/sidekiq",
+      "n": 9.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4444
+    },
+    {
+      "project": "sidorares/node-mysql2",
+      "n": 39.0,
+      "vulnerable": 13.0,
+      "accuracy": 0.4615
+    },
+    {
+      "project": "simonsmith/cypress-image-snapshot",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "squirrellyjs/squirrelly",
+      "n": 5.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.4
+    },
+    {
+      "project": "strapi/strapi",
+      "n": 15.0,
+      "vulnerable": 5.0,
+      "accuracy": 0.3333
+    },
+    {
+      "project": "syncthing/syncthing",
+      "n": 7.0,
+      "vulnerable": 4.0,
+      "accuracy": 0.8571
+    },
+    {
+      "project": "tj-actions/changed-files",
+      "n": 1.0,
+      "vulnerable": 0.0,
+      "accuracy": 1.0
+    },
+    {
+      "project": "tolgee/tolgee-platform",
+      "n": 2.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "tomas/network",
+      "n": 17.0,
+      "vulnerable": 3.0,
+      "accuracy": 0.1765
+    },
+    {
+      "project": "urql-graphql/urql",
+      "n": 2.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.0
+    },
+    {
+      "project": "viliusle/miniPaint",
+      "n": 10.0,
+      "vulnerable": 2.0,
+      "accuracy": 0.3
+    },
+    {
+      "project": "vriteio/vrite",
+      "n": 74.0,
+      "vulnerable": 35.0,
+      "accuracy": 0.5
+    },
+    {
+      "project": "w8tcha/CKEditor-WordCount-Plugin",
+      "n": 5.0,
+      "vulnerable": 1.0,
+      "accuracy": 0.8
+    },
+    {
+      "project": "webpack/webpack-dev-middleware",
+      "n": 5.0,
+      "vulnerable": 0.0,
+      "accuracy": 0.0
+    }
+  ],
+  "feature_importance": [],
+  "feature_importance_note": "Logistic Regression has no feature_importances_-style ranking comparable across unstandardized features; see the Random Forest / XGBoost entries in validation_comparison instead.",
+  "training_seconds": 16.34,
+  "smoke": false
+}

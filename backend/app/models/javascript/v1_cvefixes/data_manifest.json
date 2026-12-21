@@ -1,0 +1,46 @@
+{
+  "dataset_name": "CVEfixes",
+  "dataset_citation": "Bhandari, Naseer, Moonen, \"CVEfixes: Automated Collection of Vulnerabilities and Their Fixes from Open-Source Software\", PROMISE 2021",
+  "dataset_version": "v1.0.8 (Zenodo record 13118970)",
+  "licence": "Code under MIT, data under CC BY 4.0",
+  "source_urls": [
+    "https://zenodo.org/records/13118970",
+    "https://github.com/secureIT-project/CVEfixes"
+  ],
+  "prep_script": "app/ml/data/prepare_cvefixes.py",
+  "processed_file": "data/processed/cvefixes_javascript.parquet",
+  "processed_file_sha256": "319d9ede6165ea77a36921971b88680e0cb45896ed336bd9c310f2fe6e27592a",
+  "row_counts": {
+    "source": "CVEfixes v1.0.8 (Bhandari, Naseer, Moonen, PROMISE '21) - real CVE-fixing commits; before-fix functions labelled vulnerable, their own after-fix twin plus untouched same-file functions labelled clean",
+    "total": 13638,
+    "vulnerable": 3233,
+    "clean": 10405,
+    "projects": 550,
+    "split_method": "grouped by project AND chronological (oldest projects -> train, newest -> test; see grouped_chronological_split)",
+    "split_sizes": {
+      "train": 9611,
+      "val": 2063,
+      "test": 1964
+    },
+    "split_date_ranges": {
+      "train": [
+        "2008-05-18 14:41:38+00:00",
+        "2022-04-11 19:47:05+02:00"
+      ],
+      "val": [
+        "2022-04-28 15:15:45+01:00",
+        "2023-05-02 08:30:07+02:00"
+      ],
+      "test": [
+        "2023-05-10 11:06:26+00:00",
+        "2024-06-12 21:36:57-04:00"
+      ]
+    },
+    "dropped_unparseable_rows": 426
+  },
+  "split_method": "grouped by project AND chronological (oldest projects -> train, newest -> test; see grouped_chronological_split)",
+  "seed": 42,
+  "code_commit_at_training": "83e1ca4ec722e993fac56b046685597b050d5925",
+  "training_script": "app/ml/train_cvefixes.py",
+  "training_command": "python -m app.ml.train_cvefixes --lang javascript"
+}

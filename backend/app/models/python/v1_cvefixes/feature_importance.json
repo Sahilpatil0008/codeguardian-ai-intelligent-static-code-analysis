@@ -1,0 +1,186 @@
+[
+  {
+    "feature": "n_attributes",
+    "importance": 0.09067
+  },
+  {
+    "feature": "graph_internal",
+    "importance": 0.07221
+  },
+  {
+    "feature": "graph_nodes",
+    "importance": 0.06401
+  },
+  {
+    "feature": "graph_leaves",
+    "importance": 0.06369
+  },
+  {
+    "feature": "graph_leaf_ratio",
+    "importance": 0.05974
+  },
+  {
+    "feature": "n_calls",
+    "importance": 0.05902
+  },
+  {
+    "feature": "identifiers",
+    "importance": 0.05682
+  },
+  {
+    "feature": "avg_ident_len",
+    "importance": 0.05258
+  },
+  {
+    "feature": "snake_case_ratio",
+    "importance": 0.04316
+  },
+  {
+    "feature": "n_lines",
+    "importance": 0.04242
+  },
+  {
+    "feature": "graph_avg_fanout",
+    "importance": 0.04124
+  },
+  {
+    "feature": "n_strings",
+    "importance": 0.03731
+  },
+  {
+    "feature": "max_nesting",
+    "importance": 0.0356
+  },
+  {
+    "feature": "n_literals",
+    "importance": 0.03109
+  },
+  {
+    "feature": "graph_max_fanout",
+    "importance": 0.02676
+  },
+  {
+    "feature": "short_idents",
+    "importance": 0.01885
+  },
+  {
+    "feature": "n_compares",
+    "importance": 0.01852
+  },
+  {
+    "feature": "n_params",
+    "importance": 0.01794
+  },
+  {
+    "feature": "n_containers",
+    "importance": 0.01737
+  },
+  {
+    "feature": "complexity",
+    "importance": 0.01719
+  },
+  {
+    "feature": "magic_numbers",
+    "importance": 0.0161
+  },
+  {
+    "feature": "n_branches",
+    "importance": 0.014
+  },
+  {
+    "feature": "n_returns",
+    "importance": 0.01263
+  },
+  {
+    "feature": "n_subscript",
+    "importance": 0.01137
+  },
+  {
+    "feature": "n_with",
+    "importance": 0.01003
+  },
+  {
+    "feature": "dangerous_sink_calls",
+    "importance": 0.00948
+  },
+  {
+    "feature": "n_await",
+    "importance": 0.00679
+  },
+  {
+    "feature": "n_bool_ops",
+    "importance": 0.00587
+  },
+  {
+    "feature": "n_loops",
+    "importance": 0.00582
+  },
+  {
+    "feature": "n_raises",
+    "importance": 0.00552
+  },
+  {
+    "feature": "n_asserts",
+    "importance": 0.00476
+  },
+  {
+    "feature": "n_yield",
+    "importance": 0.00429
+  },
+  {
+    "feature": "n_logging",
+    "importance": 0.00379
+  },
+  {
+    "feature": "n_except",
+    "importance": 0.00342
+  },
+  {
+    "feature": "n_try",
+    "importance": 0.00329
+  },
+  {
+    "feature": "n_comprehensions",
+    "importance": 0.00282
+  },
+  {
+    "feature": "n_aug_assign",
+    "importance": 0.0026
+  },
+  {
+    "feature": "n_imports",
+    "importance": 0.00245
+  },
+  {
+    "feature": "n_pass",
+    "importance": 0.00206
+  },
+  {
+    "feature": "n_lambda",
+    "importance": 0.00192
+  },
+  {
+    "feature": "shell_calls",
+    "importance": 0.00192
+  },
+  {
+    "feature": "eval_exec_calls",
+    "importance": 0.00141
+  },
+  {
+    "feature": "n_del",
+    "importance": 0.00066
+  },
+  {
+    "feature": "n_global",
+    "importance": 0.00065
+  },
+  {
+    "feature": "has_mutable_default",
+    "importance": 0.00017
+  },
+  {
+    "feature": "n_decorators",
+    "importance": 0.0
+  }
+]

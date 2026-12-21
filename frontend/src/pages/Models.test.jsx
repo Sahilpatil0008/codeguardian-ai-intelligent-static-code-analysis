@@ -124,3 +124,37 @@ describe('Models page - base rate and real metrics', () => {
     expect(screen.getByText(/JavaScript: heuristic/)).toBeInTheDocument()
   })
 })
+
+describe('Models page - candidate (not-yet-active) versions', () => {
+  it('renders a pending-review candidate card without touching the active one', async () => {
+    const infoWithCandidate = {
+      ...MODEL_INFO,
+      languages: {
+        ...MODEL_INFO.languages,
+        python: {
+          ...MODEL_INFO.languages.python,
+          candidate_versions: [{
+            version: 'v1_cvefixes',
+            status: 'registered, not active yet - pending review',
+            data_source: 'CVEfixes (real open-source Python vulnerability fix commits)',
+            metrics: {
+              dataset: { total: 4000, vulnerable: 900, clean: 3100, projects: 250 },
+              test: { roc_auc: 0.71, pr_auc: 0.22, precision: 0.3, recall: 0.4, f1: 0.34, mcc: 0.2, samples: 600 },
+              paired_accuracy: { paired_accuracy: 0.63, pairs_evaluated: 150 },
+            },
+          }],
+        },
+      },
+    }
+    const api = await import('../api.js')
+    api.fetchModelInfo.mockResolvedValueOnce(infoWithCandidate)
+
+    render(<Models />)
+    await waitFor(() => expect(screen.getByText('Language coverage')).toBeInTheDocument())
+    expect(screen.getByText('Candidate model(s) - registered, not yet active')).toBeInTheDocument()
+    expect(screen.getByText('registered, not active yet - pending review')).toBeInTheDocument()
+    expect(screen.getByText(/Python - v1_cvefixes/)).toBeInTheDocument()
+    // the active python card's own numbers (64.3% base rate) must still be present, unchanged
+    expect(screen.getAllByText('64.3%').length).toBeGreaterThan(0)
+  })
+})

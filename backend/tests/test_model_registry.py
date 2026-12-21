@@ -168,3 +168,67 @@ def test_python_training_and_inference_feature_paths_agree():
     diff = {k: (v, inference_feats.get(k)) for k, v in training_feats.items() if v != inference_feats.get(k)}
     assert training_feats == inference_feats, f"diff: {diff}"
     assert set(training_feats.keys()) == set(PY_FEATURE_ORDER)
+
+
+# ------------------------------------------------------------- Phase 7b: CVEfixes (python/javascript) parity
+#
+# These skip (rather than fail) until app/ml/train_cvefixes.py has actually
+# been run for real - registry.json's python/javascript "versions" lists
+# only gain "v1_cvefixes" once that training run's artifacts exist on disk
+# AND a human has reviewed them (this phase deliberately does NOT flip
+# "active" for either language - see routes.py's candidate_versions).
+
+from app.core.feature_extractor_js import FEATURE_ORDER as JS_BASE_ORDER
+
+
+@pytest.mark.parametrize("lang,base_order", [("python", PY_FEATURE_ORDER), ("javascript", JS_BASE_ORDER)])
+def test_cvefixes_feature_order_is_base_order_plus_kept_taint_columns(lang, base_order):
+    """train_cvefixes.py's shipped feature_order.json must be exactly its
+    language's base AST FEATURE_ORDER plus whatever taint_features.py
+    columns the ablation step actually kept (metrics.json records both) -
+    catches a mismatch between what was trained and what metrics.json
+    claims was trained."""
+    d = MODELS_DIR / lang / "v1_cvefixes"
+    order_path = d / "feature_order.json"
+    metrics_path = d / "metrics.json"
+    if not (order_path.exists() and metrics_path.exists()):
+        pytest.skip(f"{lang}/v1_cvefixes not trained yet")
+    shipped = json.loads(order_path.read_text())
+    metrics = json.loads(metrics_path.read_text())
+    kept_taint = metrics.get("taint_feature_ablation", {}).get("order", [])
+    assert shipped == base_order + kept_taint
+
+
+def test_cvefixes_python_training_and_inference_feature_paths_agree():
+    d = MODELS_DIR / "python" / "v1_cvefixes"
+    if not (d / "feature_order.json").exists():
+        pytest.skip("python/v1_cvefixes not trained yet")
+    from app.ml.train_cvefixes import _extract_one
+
+    extracted = _extract_one("python", PY_FIXTURE_FUNC)
+    assert extracted is not None
+    base, taint = extracted
+    shipped = json.loads((d / "feature_order.json").read_text())
+    merged = {**base, **taint}
+    assert set(shipped) <= set(merged), f"missing: {set(shipped) - set(merged)}"
+
+
+def test_cvefixes_javascript_training_and_inference_feature_paths_agree():
+    d = MODELS_DIR / "javascript" / "v1_cvefixes"
+    if not (d / "feature_order.json").exists():
+        pytest.skip("javascript/v1_cvefixes not trained yet")
+    from app.ml.train_cvefixes import _extract_one
+
+    js_fixture = "function computeTotal(items, factor) {\n" \
+                "  let total = 0;\n" \
+                "  for (const item of items) {\n" \
+                "    if (item > 0) { total += item * factor; } else { total -= item; }\n" \
+                "  }\n" \
+                "  return total;\n" \
+                "}"
+    extracted = _extract_one("javascript", js_fixture)
+    assert extracted is not None
+    base, taint = extracted
+    shipped = json.loads((d / "feature_order.json").read_text())
+    merged = {**base, **taint}
+    assert set(shipped) <= set(merged), f"missing: {set(shipped) - set(merged)}"

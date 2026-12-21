@@ -76,8 +76,9 @@ ZENODO_RECORD = "13118970"
 ZIP_URL = f"https://zenodo.org/api/records/{ZENODO_RECORD}/files/CVEfixes_v1.0.8.zip/content"
 ZIP_NAME = "CVEfixes_v1.0.8.zip"
 ZIP_SIZE = 12_708_711_268          # from the Zenodo record's own file listing - used as a sanity check, not trusted blindly
+ZIP_MD5 = "4586a358977acfa4c60b1a2cdd096221"   # per https://zenodo.org/api/records/13118970 - verified after download, not trusted blindly either
 ZIP_PATH = RAW_DIR / ZIP_NAME
-SQL_GZ_MEMBER = "Data/CVEfixes.sql.gz"
+SQL_GZ_MEMBER = "CVEfixes_v1.0.8/Data/CVEfixes_v1.0.8.sql.gz"
 SQL_GZ_PATH = RAW_DIR / "CVEfixes.sql.gz"
 SQL_PATH = RAW_DIR / "CVEfixes.sql"
 DB_PATH = RAW_DIR / "CVEfixes.db"
@@ -109,9 +110,20 @@ def download_with_resume(url: str, dest: Path, expected_size: int | None = None,
 
     while True:
         have = dest.stat().st_size if dest.exists() else 0
-        if expected_size and have >= expected_size:
+        if expected_size and have == expected_size:
             print(f"  already complete: {have} bytes")
             return
+        if expected_size and have > expected_size:
+            # overshoot past the known-correct size means the file is
+            # corrupt (e.g. two concurrent runs both appending to the same
+            # path at once, or a Range request the server didn't honour) -
+            # there's no way to know WHERE the extra bytes are, so the only
+            # safe fix is to discard this file and redownload from zero.
+            print(f"  {dest.name} is {have - expected_size} bytes LARGER than the known-correct "
+                  f"size ({expected_size}) - treating as corrupt, deleting, and restarting the "
+                  f"download from scratch (resuming a corrupt file can't be done safely).")
+            dest.unlink()
+            have = 0
         if have == last_size:
             attempt += 1
         else:
@@ -141,12 +153,30 @@ def download_with_resume(url: str, dest: Path, expected_size: int | None = None,
                             pct = f"{100 * now / expected_size:.1f}%" if expected_size else "?"
                             print(f"  {now / (1<<30):.2f} GB downloaded ({pct}, ~{rate:.2f} MB/s avg)")
                         have = now
-            if expected_size is None or have >= expected_size:
+            if expected_size is None or have == expected_size:
                 print(f"  done: {have} bytes")
                 return
         except (urllib.error.URLError, socket.timeout, ConnectionError, TimeoutError) as e:
             print(f"  network error at {have} bytes ({e}); retrying in 10s ...")
             time.sleep(10)
+
+
+def verify_checksum(path: Path, expected_md5: str) -> None:
+    """Hashes the whole file and compares to the Zenodo-published MD5.
+    Size matching alone isn't enough - two concurrent writers to the same
+    path can produce a file that happens to land on the right final size
+    while still containing corrupted/interleaved bytes in the middle."""
+    print(f"Verifying {path.name} against published MD5 {expected_md5} ...")
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    got = h.hexdigest()
+    if got != expected_md5:
+        path.unlink()
+        raise SystemExit(f"{path.name} MD5 mismatch (got {got}, expected {expected_md5}) - "
+                          f"deleted the corrupt file. Re-run this command to redownload from scratch.")
+    print("  checksum OK")
 
 
 # ------------------------------------------------------------- extract + build sqlite db
@@ -155,9 +185,20 @@ def extract_sql_gz(zip_path: Path) -> Path:
     if SQL_GZ_PATH.exists():
         print(f"  [skip] {SQL_GZ_PATH.name} already extracted")
         return SQL_GZ_PATH
-    print(f"Extracting {SQL_GZ_MEMBER} from {zip_path.name} ...")
     with zipfile.ZipFile(zip_path) as zf:
-        with zf.open(SQL_GZ_MEMBER) as src, open(SQL_GZ_PATH, "wb") as dst:
+        member = SQL_GZ_MEMBER
+        if member not in zf.namelist():
+            # the exact in-archive path has moved between CVEfixes releases
+            # before (it did between when this was written and v1.0.8's real
+            # layout) - fall back to finding the one *.sql.gz member rather
+            # than hardcoding a path that can silently go stale again.
+            candidates = [n for n in zf.namelist() if n.endswith(".sql.gz")]
+            if len(candidates) != 1:
+                raise SystemExit(f"Expected exactly one *.sql.gz member in {zip_path.name}, "
+                                  f"found {candidates!r}. Update SQL_GZ_MEMBER.")
+            member = candidates[0]
+        print(f"Extracting {member} from {zip_path.name} ...")
+        with zf.open(member) as src, open(SQL_GZ_PATH, "wb") as dst:
             shutil.copyfileobj(src, dst, length=1 << 20)
     print(f"  wrote {SQL_GZ_PATH} ({SQL_GZ_PATH.stat().st_size // (1<<20)} MB)")
     return SQL_GZ_PATH
@@ -192,7 +233,7 @@ QUERY = """
 SELECT
     m.method_change_id, m.name AS method_name, m.code, m.before_change,
     f.file_change_id, f.hash, f.filename, f.programming_language,
-    f.code_before, f.code_after,
+    f.code_after,
     c.author_date,
     r.repo_name,
     fx.cve_id
@@ -202,9 +243,44 @@ JOIN commits c ON f.hash = c.hash
 JOIN fixes fx ON c.hash = fx.hash
 LEFT JOIN repository r ON c.repo_url = r.repo_url
 WHERE f.programming_language = ?
+  AND (f.code_after IS NULL OR LENGTH(f.code_after) <= 500000)
+ORDER BY f.file_change_id
 """
+# ORDER BY f.file_change_id lets extract_language group rows by scanning the
+# cursor ONCE, processing (and discarding) each file_change_id's rows as
+# soon as the next different id appears, instead of first collecting every
+# row for the whole language into one big dict-of-lists before processing
+# anything. For JavaScript's ~45k post-cap rows (vs Python's ~9k) that
+# dict-of-lists held every row - and every row's code_after text - in
+# memory simultaneously, which is the leading suspect for two silent,
+# traceback-free process deaths at this exact step (consistent with an
+# OOM/jetsam kill, not a catchable Python exception).
+# code_before is deliberately NOT selected - nothing in this module reads it,
+# and for JavaScript's ~175k method_change rows (vs Python's ~9k) pulling an
+# unused full-file-text column into memory for every row was a real
+# contributor to a memory-pressure kill observed during this dataset's first
+# extraction attempt. The code_after size cap above guards the other half:
+# one bundled/minified file's full text multiplied across every method
+# matched in it.
 
 CWE_QUERY = "SELECT cve_id, cwe_id FROM cwe_classification"
+
+
+def _before_change(val) -> bool:
+    """Robustly coerce method_change.before_change to a real bool.
+
+    SQLite has no native boolean type - a value stored (or re-created via
+    this script's own sqlite3-CLI import of the SQL dump) with TEXT affinity
+    comes back from sqlite3's Python adapter as the STRING "0" or "1" (or
+    "False"/"True"), not an int - and `1 if "0" else 0` is a classic
+    truthiness bug: a non-empty string is always truthy, so EVERY row would
+    get label=1 regardless of its real value. This was caught only after a
+    real training run showed 100% of before_after_twin rows labelled
+    vulnerable and 0% labelled clean, which is not a plausible real
+    distribution - it was this exact bug."""
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "t", "yes")
+    return bool(val)
 
 
 def _normalized_hash(text: str) -> str:
@@ -224,13 +300,21 @@ def _function_name(fn_node, source: bytes) -> str:
     return ""
 
 
+MAX_FILE_CHARS_FOR_EXTRA_NEG = 300_000   # ~300KB - CVEfixes' JavaScript file_change.code_after
+                                          # includes real-world minified/bundled files far bigger
+                                          # than any hand-written source file; tree-sitter parsing
+                                          # one of those is slow and (worse) a native crash risk
+                                          # that bypasses the `except Exception` below entirely -
+                                          # skip those files rather than risk killing the whole run.
+
+
 def _extra_negative_functions(code_after: str, filename: str, already_named: set[str]) -> list[str]:
     """Functions in the file's post-fix version that method_change never
     touched - parsed with this app's OWN tree-sitter language packs (the
     same function-boundary definition used everywhere else: `pack.functions`
     node types), not a regex. Capped per file so one huge file can't flood
     the dataset with easy negatives."""
-    if not code_after:
+    if not code_after or len(code_after) > MAX_FILE_CHARS_FOR_EXTRA_NEG:
         return []
     pack = detect_language(filename)
     try:
@@ -263,15 +347,7 @@ def extract_language(db_path: Path, lang_key: str) -> pd.DataFrame:
     for row in conn.execute(CWE_QUERY):
         cwe_by_cve.setdefault(row["cve_id"], row["cwe_id"])
 
-    rows = conn.execute(QUERY, (db_lang,)).fetchall()
-    print(f"  {len(rows)} method_change rows")
-
-    by_file: dict[int, list[sqlite3.Row]] = {}
-    for row in rows:
-        by_file.setdefault(row["file_change_id"], []).append(row)
-
-    records = []
-    for file_change_id, file_rows in by_file.items():
+    def _process_group(file_change_id, file_rows: list[sqlite3.Row], records: list, cwe_by_cve: dict) -> None:
         first = file_rows[0]
         project = first["repo_name"] or (first["hash"] or "")[:12]
         cwe = cwe_by_cve.get(first["cve_id"])
@@ -283,13 +359,18 @@ def extract_language(db_path: Path, lang_key: str) -> pd.DataFrame:
                 continue
             records.append({
                 "func": code,
-                "label": 1 if r["before_change"] else 0,
+                "label": 1 if _before_change(r["before_change"]) else 0,
                 "project": project,
                 "cve_id": r["cve_id"],
                 "cwe": cwe,
                 "commit_hash": r["hash"],
                 "author_date": r["author_date"],
                 "source": "before_after_twin",
+                # pairing key for paired-accuracy eval: same file_change_id +
+                # method_name links a before_change=1 row to its own after
+                # twin (before_change=0, same name, same file change)
+                "file_change_id": file_change_id,
+                "method_name": r["method_name"],
             })
 
         for extra in _extra_negative_functions(first["code_after"], first["filename"], named):
@@ -302,7 +383,57 @@ def extract_language(db_path: Path, lang_key: str) -> pd.DataFrame:
                 "commit_hash": first["hash"],
                 "author_date": first["author_date"],
                 "source": "unchanged_in_file",
+                "file_change_id": file_change_id,
+                "method_name": None,
             })
+
+    # Single pass over the cursor, relying on the SQL-level ORDER BY
+    # f.file_change_id: process (and let Python GC) each file_change_id's
+    # rows as soon as the next different id is seen, instead of first
+    # collecting every row for the whole language into one big
+    # dict-of-lists (by_file) before processing anything. That two-pass
+    # version held every row - and every row's code_after text - in memory
+    # simultaneously; for JavaScript's ~45k post-cap rows (vs Python's ~9k)
+    # that is the leading suspect for two silent, traceback-free process
+    # deaths at this exact step (consistent with an OOM/jetsam kill, not a
+    # catchable Python exception - nothing to `except` against).
+    records: list[dict] = []
+    skipped_groups = 0
+    n_rows = 0
+    n_groups = 0
+    current_id = None
+    current_rows: list[sqlite3.Row] = []
+    for row in conn.execute(QUERY, (db_lang,)):
+        n_rows += 1
+        fcid = row["file_change_id"]
+        if current_id is not None and fcid != current_id:
+            n_groups += 1
+            try:
+                _process_group(current_id, current_rows, records, cwe_by_cve)
+            except Exception:
+                # one pathological file_change group (malformed row, a
+                # tree-sitter edge case _extra_negative_functions's own
+                # try/except didn't anticipate, etc.) must never take down
+                # the whole language's extraction - same per-item isolation
+                # philosophy as the rest of this codebase (e.g.
+                # github_scan.py's per-file error isolation).
+                skipped_groups += 1
+            current_rows = []
+            if n_groups % 5000 == 0:
+                print(f"  ... {n_groups} file groups processed ({n_rows} rows seen, "
+                      f"{len(records)} records so far)", flush=True)
+        current_id = fcid
+        current_rows.append(row)
+    if current_rows:
+        n_groups += 1
+        try:
+            _process_group(current_id, current_rows, records, cwe_by_cve)
+        except Exception:
+            skipped_groups += 1
+
+    print(f"  {n_rows} method_change rows, {n_groups} distinct file_change groups", flush=True)
+    if skipped_groups:
+        print(f"  skipped {skipped_groups} file_change group(s) due to per-group errors", flush=True)
 
     conn.close()
     df = pd.DataFrame.from_records(records)
@@ -326,6 +457,7 @@ def prepare(db_path: str | None = None, keep_raw: bool = False, download_only: b
     if download_only:
         print(f"Downloading {ZIP_URL} -> {ZIP_PATH}")
         download_with_resume(ZIP_URL, ZIP_PATH, expected_size=ZIP_SIZE)
+        verify_checksum(ZIP_PATH, ZIP_MD5)
         return {}
 
     if db_path:
@@ -335,6 +467,7 @@ def prepare(db_path: str | None = None, keep_raw: bool = False, download_only: b
     else:
         print(f"Downloading {ZIP_URL} -> {ZIP_PATH}")
         download_with_resume(ZIP_URL, ZIP_PATH, expected_size=ZIP_SIZE)
+        verify_checksum(ZIP_PATH, ZIP_MD5)
         sql_gz = extract_sql_gz(ZIP_PATH)
         db = build_sqlite_db(sql_gz, DB_PATH)
 
