@@ -210,7 +210,7 @@ def test_candidate_versions_reads_registered_non_active_version_from_disk(tmp_pa
     assert out[0]["version"] == "v1_fixture_candidate"
     assert out[0]["data_source"] == "FixtureSet"
     assert out[0]["metrics"]["test"]["roc_auc"] == 0.7
-    assert out[0]["status"] == "registered, not active yet - pending review"
+    assert out[0]["status"] == "candidate - real CVEfixes data, weaker than current fallback, not promoted"
 
 
 def test_candidate_versions_excludes_the_active_version():

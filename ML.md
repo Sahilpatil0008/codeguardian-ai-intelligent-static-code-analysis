@@ -1,6 +1,6 @@
 # Machine Learning — CodeGuardian AI 2.0
 
-## Phase 7: model registry + real Python/JS data in progress
+## Phase 7: model registry + real Python/JS data (complete)
 
 Models now live under a **registry**: `backend/app/models/<lang>/<version>/`
 (model file, `metrics.json`, `feature_order.json`, `calibration.json`,
@@ -16,14 +16,14 @@ feature vector through the training path and the inference path.
 
 CVEfixes (see below - the real data source for Python/JS) is a 12.7GB
 single-archive download; `app/ml/data/prepare_cvefixes.py` downloads it
-resumably, extracts ONLY Python/JS method-level before/after pairs into
-Parquet, then deletes the raw SQL dump. **As of this writing, that download
-is in progress (or, if you're reading this after it finished, check
-`backend/app/models/registry.json` for whether `python`/`javascript` still
-say `v1_synthetic`/`null`).** Until a real-data model is trained AND its
-metrics reviewed, Python stays on `v1_synthetic` and JavaScript stays
-heuristic-only - every UI surface and `/api/model/info` says so honestly,
-never implying real-data training that hasn't happened yet. See
+resumably, extracts Python/JS method-level before/after pairs into Parquet,
+then deletes the raw SQL dump. **Phase 7b has run**: both `python/v1_cvefixes`
+and `javascript/v1_cvefixes` are trained, evaluated, and registered in
+`registry.json`'s `versions` list - but neither is `active`. Python stays on
+`v1_synthetic` and JavaScript stays heuristic-only, by deliberate decision
+after reviewing the real numbers (see "Phase 7b" below for why). The Models
+page shows the new versions as read-only "candidate, not promoted" cards so
+the real metrics are visible without serving them. See
 `docs/DEEP_MODEL_PLAN.md` for the (written, not yet run) plan to go further
 with a fine-tuned transformer.
 
@@ -155,6 +155,30 @@ use — never a crash, never a silently-degraded claim of ML backing.
 each language's real card (synthetic vs. real-data vs. heuristic) side by
 side rather than one global number.
 
+## Phase 7b — Python/JS on real CVEfixes data (completed, not promoted)
+
+The Phase 7 journey end to end: **heuristic structural scoring** (JS/C++ at
+launch) → **synthetic bug-injection training** (Python's `v1_synthetic`,
+~530 hand-injected-mutation samples - easy, structurally obvious bugs) →
+**real-world data for C** (`v1`, DiverseVul, ~23k real functions - modest
+but genuinely above-chance signal, ROC-AUC 0.749) → **real-world data for
+Python/JS** (`v1_cvefixes`, CVEfixes before/after-fix pairs - real data,
+an honest *negative* result, kept registered but inactive). Python's
+real-data model (11,702 rows, 417 projects) scores ROC-AUC 0.606 / PR-AUC
+0.253 / MCC 0.141; JavaScript's (14,064 rows, 551 projects) scores ROC-AUC
+0.510 / PR-AUC 0.188 / MCC 0.009 - essentially no better than chance. Both
+also show an **inverted paired accuracy** (Python 5.9%, JavaScript 10.9%:
+see each version's `model_card.md` for the diagnosis - structural features
+read a fix's added validation/error-handling as "riskier" than the
+vulnerability it replaced). Decision: keep `v1_synthetic`/heuristic active
+for both languages rather than promote a real-data model that underperforms
+the current fallback; `python/v1_cvefixes` and `javascript/v1_cvefixes`
+stay registered as reviewable, non-serving candidates. This progression -
+not any single model's accuracy number - is the actual research
+contribution: a reproducible, honestly-evaluated comparison across
+heuristic, synthetic, and two independent real-world vulnerability
+datasets, with a negative result reported as such rather than hidden.
+
 ## Explainability
 
 Per-finding: WHAT/WHY/WHERE/IMPACT/FIX (`ml/explainer.py`) + confidence.
@@ -170,10 +194,12 @@ for per-rule verified cases: SQLi, eval, mutable default, C gets).
 
 ## Remaining real-data gap & GNN
 
-C is done (DiverseVul, above). Python and JavaScript still run on synthetic
-bug-injection data / a pure heuristic respectively, as of this writing -
-see the Phase 7 note at the top for live status; `app/models/registry.json`
-is the single source of truth for which languages have moved past this.
+C is served from real data (DiverseVul). Python and JavaScript were both
+*trained* on real data too (CVEfixes, Phase 7b above) but still *serve*
+from synthetic bug-injection data / a pure heuristic respectively, by
+deliberate decision - the real-data versions underperformed and are kept
+as inactive candidates, not silently dropped. `app/models/registry.json`
+is the single source of truth for what's actually active per language.
 GNN roadmap: PyTorch Geometric Graph Attention network over the AST with
 XGBoost as ensemble baseline (we do not claim a trained GNN today) - see
 `docs/DEEP_MODEL_PLAN.md` for the nearer-term stronger-model path

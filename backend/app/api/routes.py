@@ -697,7 +697,7 @@ def _candidate_versions(lang: str) -> list[dict]:
                 manifest = {}
         out.append({
             "version": version,
-            "status": "registered, not active yet - pending review",
+            "status": "candidate - real CVEfixes data, weaker than current fallback, not promoted",
             "data_source": manifest.get("dataset_name") or metrics.get("dataset", {}).get("source"),
             "metrics": metrics,
             "feature_importance": metrics.get("feature_importance", []),

@@ -44,3 +44,9 @@ Confusion matrix: `[[612, 493], [105, 173]]` (n=1383)
 - This is a **signal, not proof of a bug or vulnerability** - a high score means "structurally similar to functions that were vulnerable in this dataset", not a guaranteed finding.
 - Structural AST features only - no dataflow/taint analysis across function boundaries, no semantic understanding of what the code does.
 - Real-world performance on code unlike anything in the training projects will be weaker than these test numbers suggest.
+
+## Known limitation: paired accuracy is inverted
+
+On 239 before/after-fix pairs held out in the test split, this model scored the *vulnerable* half of the pair as riskier than its own *fixed* twin only **5.9%** of the time - well below the 50% a coin-flip would get, meaning it usually scores the fix as *more* risky than the vulnerability it replaced.
+
+**Diagnosis**: security fixes typically *add* code - input validation, bounds checks, try/except guards - and these structural/AST features read that added complexity as "riskier", even though the fix makes the function safer. This is a documented limitation of structural-only features on before/after-fix datasets, not a pairing or label bug (row alignment and grouping were checked explicitly).

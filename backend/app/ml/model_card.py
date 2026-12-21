@@ -91,6 +91,29 @@ def render(lang: str, version: str) -> str:
         "- Real-world performance on code unlike anything in the training "
         "projects will be weaker than these test numbers suggest.",
     ]
+
+    paired = metrics.get("paired_accuracy") or {}
+    if paired.get("paired_accuracy") is not None:
+        pct = round(paired["paired_accuracy"] * 100, 1)
+        n = paired.get("pairs_evaluated", "?")
+        lines += [
+            "",
+            "## Known limitation: paired accuracy is inverted",
+            "",
+            f"On {n} before/after-fix pairs held out in the test split, this model "
+            f"scored the *vulnerable* half of the pair as riskier than its own "
+            f"*fixed* twin only **{pct}%** of the time - well below the 50% a "
+            "coin-flip would get, meaning it usually scores the fix as *more* "
+            "risky than the vulnerability it replaced.",
+            "",
+            "**Diagnosis**: security fixes typically *add* code - input "
+            "validation, bounds checks, try/except guards - and these "
+            "structural/AST features read that added complexity as \"riskier\", "
+            "even though the fix makes the function safer. This is a documented "
+            "limitation of structural-only features on before/after-fix "
+            "datasets, not a pairing or label bug (row alignment and grouping "
+            "were checked explicitly).",
+        ]
     return "\n".join(lines) + "\n"
 
 
