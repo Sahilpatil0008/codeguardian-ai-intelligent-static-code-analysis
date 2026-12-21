@@ -63,7 +63,7 @@ export default function Reports() {
       }
 
   const rawJson = isRepoMode ? repoReport : report
-  const baseName = (isRepoMode ? (repoReport.repository || 'repository') : filename).replace(/[\/\\]/g, '_')
+  const baseName = (isRepoMode ? (repoReport.repository || 'repository') : filename).replace(/[/\\]/g, '_')
 
   return (
     <div className="space-y-5">
