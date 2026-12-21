@@ -27,7 +27,7 @@ def test_rules_endpoint_matches_collect_rules():
 def test_collects_the_real_known_rule_count():
     rows = collect_rules()
     ids = {r["id"] for r in rows}
-    assert len(ids) == 49, f"expected 49 distinct rule ids, got {len(ids)}: {sorted(ids)}"
+    assert len(ids) == 50, f"expected 50 distinct rule ids, got {len(ids)}: {sorted(ids)}"
 
 
 def test_every_row_has_the_required_fields():
@@ -46,8 +46,9 @@ def test_per_file_rule_id_counts_match_the_audited_numbers():
     py_ids = {r["id"] for r in rows if r["language"] == "python"}
     c_ids = {r["id"] for r in rows if r["language"] == "c"}
     js_ids = {r["id"] for r in rows if r["language"] == "javascript"}
-    # security_rules.py (18) + rules_correctness.py (10), both language="python"
-    assert len(py_ids) == 18 + 10
+    # security_rules.py (18) + rules_correctness.py (10) + py_scope.py's
+    # CG-C110 (1), all language="python"
+    assert len(py_ids) == 18 + 10 + 1
     assert len(c_ids) == 12
     assert len(js_ids) == 9
 

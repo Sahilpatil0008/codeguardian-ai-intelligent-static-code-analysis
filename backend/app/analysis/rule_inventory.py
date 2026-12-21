@@ -1,16 +1,19 @@
 """
 CodeGuardian AI - rule inventory, generated from the real rule registry.
 
-Parses the four rule files with Python's own `ast` module and reads the
+Parses the five rule files with Python's own `ast` module and reads the
 actual `Finding(...)` constructor call sites - this is the one source of
 truth the project's docs are supposed to match, instead of a hand-maintained
 count that has drifted before (README said "16 rules" and "35 rules" in two
-places; the real registered count is 44).
+places; the real registered count is 44 - later 49 once py_scope.py's
+scope-aware undefined-variable rule, CG-C110, was added to this list too;
+it was real and registered the whole time, just invisible to this
+generator until then).
 
 Two calling conventions exist in the codebase and both are handled:
   - security_rules.py uses keyword arguments (rule_id=, type=, severity=, cwe=)
-  - rules_js.py / rules_correctness.py use positional arguments in the same
-    field order as the Finding dataclass
+  - rules_js.py / rules_correctness.py / py_scope.py use positional arguments
+    in the same field order as the Finding dataclass
   - rules_c.py mostly builds Findings from a DANGER_CALLS dict of
     (rule_id, severity, title, cwe, confidence) tuples, so those are parsed
     directly from the dict literal instead of the call site
@@ -33,6 +36,7 @@ FILES = [
     ("rules_js.py", "javascript"),
     ("rules_c.py", "c"),
     ("rules_correctness.py", "python"),
+    ("py_scope.py", "python"),
 ]
 
 
