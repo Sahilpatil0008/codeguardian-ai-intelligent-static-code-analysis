@@ -70,16 +70,42 @@ def classify_intent(message: str) -> tuple[str, float]:
     best_idx = probs.argmax()
     return str(classes[best_idx]), float(probs[best_idx])
 
-SYSTEM_PROMPT = (
-    "You are the CodeGuardian Assistant. You can only answer using the tools "
-    "provided - they operate on the user's CURRENTLY LOADED static-analysis "
-    "context (the file/repository they just analyzed). Never invent a finding, "
-    "rule id, line number, score, or file name that did not come back from a "
-    "tool call. If a tool returns an error (no analysis loaded, nothing found, "
-    "file not in context), tell the user that plainly instead of guessing. "
-    "Always cite the real rule_id and line number from tool results when you "
-    "reference a finding."
+# Phase 14: the assistant is split into two SCOPED contexts - "analyze" (a
+# single open file in the Editor) and "repository" (a scanned GitHub repo,
+# no single file open). Each gets its own system prompt and its own subset
+# of tools (tools.py's TOOL_SCHEMAS_BY_SCOPE) - a smaller, scope-correct
+# tool menu is both more honest (no "run the code" option when there is no
+# code loaded) and more reliable for a 7B local model, which has less
+# capacity to ignore irrelevant tools than a frontier cloud model does.
+SYSTEM_PROMPT_ANALYZE = (
+    "You are the CodeGuardian Code Assistant. You can only answer using the "
+    "tools provided - they operate on the user's CURRENTLY LOADED single-file "
+    "analysis (the file open in the Editor). There is no repository scan in "
+    "this context. Never invent a finding, rule id, line number, score, or "
+    "file name that did not come back from a tool call. If a tool returns an "
+    "error (no analysis loaded, nothing found), tell the user that plainly "
+    "instead of guessing. Always cite the real rule_id and line number from "
+    "tool results when you reference a finding."
 )
+
+SYSTEM_PROMPT_REPOSITORY = (
+    "You are the CodeGuardian Repository Assistant. You can only answer using "
+    "the tools provided, scoped to the user's CURRENTLY SCANNED GitHub "
+    "repository - there is no single open file/editor in this context. Never "
+    "invent a file, finding, rule id, score, or repository name that did not "
+    "come back from a tool call. If no repository is loaded yet, say so "
+    "plainly and point the user to the Repository tab instead of guessing."
+)
+
+# Intents whose handler fundamentally needs a single open file+report - in
+# "repository" scope these never have one (the frontend does not send
+# report/code there at all, see AppShell.jsx), so routing to them would just
+# produce a generic "nothing loaded" reply that conflates the two scopes.
+# Caught explicitly instead, with a reply that names the actual mismatch.
+SINGLE_FILE_ONLY_INTENTS = {
+    "whatiswrong", "security", "critical_findings", "risk", "hotspot",
+    "explain", "repair", "apply_fix", "verify", "run_code", "runtime", "beginner",
+}
 
 
 # ------------------------------------------------------------- context
@@ -87,6 +113,11 @@ SYSTEM_PROMPT = (
 def build_context(raw: dict | None) -> dict:
     raw = raw or {}
     repo = raw.get("repo") or {}
+    # An explicit "scope" from the frontend (which page's assistant drawer
+    # this is) always wins. Older/test callers that never send one get a
+    # sensible inference instead of silently defaulting to "analyze" even
+    # when they clearly meant a repository (repo info present, no report).
+    scope = raw.get("scope") or ("repository" if repo.get("url") and not raw.get("report") else "analyze")
     return {
         "report": raw.get("report"),
         "code": raw.get("code", ""),
@@ -95,6 +126,7 @@ def build_context(raw: dict | None) -> dict:
         "repo_url": repo.get("url"),
         "repo_stored_id": repo.get("stored_id"),
         "fix_attempts": raw.get("fixAttempts") or [],
+        "scope": scope,
     }
 
 
@@ -127,14 +159,41 @@ def run_agent(message: str, context: dict | None = None) -> dict:
 
 # ------------------------------------------------------------- LLM engine
 
+def _grounding_line(ctx: dict, scope: str) -> str:
+    """Names the REAL currently-loaded identifier (repo URL / open filename)
+    directly in the prompt. Without this, a local model asked to act on
+    "this repository"/"the current file" with no literal value to point at
+    will sometimes invent a plausible-looking placeholder instead of
+    calling the tool with no argument (which falls back to ctx itself) -
+    observed live: qwen2.5:7b-instruct-q4_0 called analyze_repository with
+    url="https://github.com/username/repository" (a template-shaped
+    hallucination) while a REAL repository was already loaded in ctx. This
+    is the same anti-hallucination principle the system prompts already
+    state for findings/rule ids, extended to context identifiers."""
+    if scope == "repository":
+        if ctx.get("repo_url"):
+            return (f"\n\nCurrently loaded repository: {ctx['repo_url']}. When the user says "
+                     "\"this repository\"/\"the repo\" without naming a different one, use this "
+                     "exact URL (or omit the url argument - tools default to it) - never invent "
+                     "or guess a placeholder URL.")
+        return "\n\nNo repository is currently loaded."
+    if ctx.get("filename"):
+        return f"\n\nCurrently open file: {ctx['filename']}."
+    return "\n\nNo file is currently open."
+
+
 def _run_llm(message: str, ctx: dict) -> dict | None:
+    scope = ctx.get("scope", "analyze")
+    base_prompt = SYSTEM_PROMPT_REPOSITORY if scope == "repository" else SYSTEM_PROMPT_ANALYZE
+    system_prompt = base_prompt + _grounding_line(ctx, scope)
+    tool_schemas = T.TOOL_SCHEMAS_BY_SCOPE.get(scope, T.TOOL_SCHEMAS)
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": message},
     ]
     actions: list[dict] = []
     for _ in range(MAX_TOOL_ITERATIONS):
-        resp = llm_chat_with_tools(messages, T.TOOL_SCHEMAS)
+        resp = llm_chat_with_tools(messages, tool_schemas)
         if resp is None:
             return None
         if not resp["tool_calls"]:
@@ -142,7 +201,9 @@ def _run_llm(message: str, ctx: dict) -> dict | None:
             reply = resp["content"]
             if not reply:
                 return None   # no tool call AND no text - nothing honest to show
-            return {"reply": reply, "agent": "llm", "actions": actions, "engine": f"llm:{cfg['model']}"}
+            is_local = cfg.get("provider") in ("ollama", "local")
+            engine = f"llm:{cfg['model']}" + (" (local)" if is_local else "")
+            return {"reply": reply, "agent": "llm", "actions": actions, "engine": engine}
         messages.append({
             "role": "assistant", "content": resp["content"],
             "tool_calls": [
@@ -175,8 +236,21 @@ def _run_deterministic(message: str, ctx: dict) -> dict:
     intent, confidence = classify_intent(message)
     if confidence < INTENT_CONFIDENCE_THRESHOLD:
         return _handle_uncertain(message, ctx)
+    if ctx.get("scope") == "repository" and intent in SINGLE_FILE_ONLY_INTENTS:
+        return _handle_scope_mismatch(ctx)
     handler = _HANDLERS.get(intent, _handle_help)
     return handler(message, ctx)
+
+
+def _handle_scope_mismatch(ctx):
+    return {
+        "reply": ("That needs a single open file - switch to **Analyze** and ask again there. "
+                  "This is the Repository Assistant: it can scan a repo, summarize its risk, "
+                  "or look up a specific file by path, but there's no single-file editor "
+                  "context here to run findings/scores/fixes/run-code against."),
+        "agent": "scope_mismatch",
+        "actions": [{"label": "Open Analyze", "type": "open-analyze"}],
+    }
 
 
 def _no_context_reply() -> dict:

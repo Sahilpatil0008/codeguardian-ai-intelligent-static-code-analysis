@@ -16,6 +16,12 @@ export function AppShell() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const { code, filename, report, activeFinding, jump, repoUrl, repoReport, fixAttempts } = useAppState()
+  // Phase 14: the assistant is scoped to whichever page it was opened from -
+  // "repository" context never sees a (possibly stale, unrelated) single-file
+  // report/code left over from the Editor, and "analyze" context never sees
+  // repo fields - each gets exactly the state that's actually relevant, not
+  // a single context object blending both regardless of where you are.
+  const assistantScope = pathname.startsWith('/repository') ? 'repository' : 'analyze'
 
   useEffect(() => {
     const onKey = (e) => {
@@ -52,10 +58,12 @@ export function AppShell() {
       <Assistant
         open={assistantOpen}
         onClose={() => setAssistantOpen(false)}
-        context={{
-          code, filename, report, selectedFinding: activeFinding,
+        context={assistantScope === 'repository' ? {
+          scope: 'repository',
           repo: repoUrl ? { url: repoUrl, stored_id: repoReport?.stored_id } : null,
-          fixAttempts,
+        } : {
+          scope: 'analyze',
+          code, filename, report, selectedFinding: activeFinding, fixAttempts,
         }}
         onAction={(a) => {
           if (a.type === 'run-code') {
@@ -68,6 +76,8 @@ export function AppShell() {
             navigate('/analyze')
           } else if (a.type === 'open-repo') {
             navigate('/repository')
+          } else if (a.type === 'open-analyze') {
+            navigate('/analyze')
           }
         }}
       />

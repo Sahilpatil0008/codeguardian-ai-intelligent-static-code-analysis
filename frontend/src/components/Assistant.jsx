@@ -1,12 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { sendChat } from '../api.js'
 
-const QUICK = [
+const ANALYZE_QUICK = [
   'Find all vulnerabilities',
   'Why is my security score low?',
   'Fix the highest priority issue',
   'What is wrong with this code?',
   'What is the riskiest function?',
+]
+
+const REPOSITORY_QUICK = [
+  'Scan this repository',
+  'What is the riskiest file?',
+  'How many critical findings are there?',
+  'Summarize this repository\'s risk',
 ]
 
 /** Per-answer honesty badge - never a blanket claim, always what THIS reply
@@ -24,10 +31,18 @@ function EngineBadge({ engine }) {
   )
 }
 
-/** Assistant drawer — actions are REAL buttons wired to the app via onAction. */
+const INTRO_TEXT = {
+  analyze: "I'm the CodeGuardian Code Assistant. I work on your **current single-file analysis** — ask why something is risky, request fixes (they're verified before applying), or query findings by type. Select a finding in the list first if you want \"fix this\" to target it.",
+  repository: "I'm the CodeGuardian Repository Assistant. I work on your **currently scanned GitHub repository** — ask me to scan one, find the riskiest file, or summarize its risk. There's no single-file editor here; switch to Analyze for findings/scores/fixes on one file.",
+}
+
+/** Assistant drawer — actions are REAL buttons wired to the app via onAction.
+ * Phase 14: scoped to whichever page it was opened from ("analyze" - a
+ * single open file, or "repository" - a scanned repo, never both at once). */
 export default function Assistant({ open, onClose, context, onAction }) {
+  const scope = context?.scope === 'repository' ? 'repository' : 'analyze'
   const [messages, setMessages] = useState([
-    { role: 'assistant', text: "I'm the CodeGuardian Assistant. I work on your **current analysis** — ask why something is risky, request fixes (they're verified before applying), or query findings by type. Select a finding in the list first if you want \"fix this\" to target it." },
+    { role: 'assistant', text: INTRO_TEXT[scope] },
   ])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -61,9 +76,11 @@ export default function Assistant({ open, onClose, context, onAction }) {
   return (
     <div className="assistant-drawer">
       <div className="assistant-head">
-        💬 CodeGuardian Assistant
+        💬 CodeGuardian {scope === 'repository' ? 'Repository' : 'Code'} Assistant
         <span className="assistant-agent">
-          {context?.report ? `context: ${context.report.filename}` : 'no analysis yet'}
+          {scope === 'repository'
+            ? (context?.repo?.url ? `context: ${context.repo.url}` : 'no repository scanned yet')
+            : (context?.report ? `context: ${context.report.filename}` : 'no analysis yet')}
         </span>
         <button className="icon-btn" onClick={onClose}>✕</button>
       </div>
@@ -89,7 +106,7 @@ export default function Assistant({ open, onClose, context, onAction }) {
       </div>
 
       <div className="assistant-quick">
-        {QUICK.map((q) => (
+        {(scope === 'repository' ? REPOSITORY_QUICK : ANALYZE_QUICK).map((q) => (
           <button key={q} className="sample-btn" onClick={() => send(q)} disabled={busy}>{q}</button>
         ))}
       </div>
@@ -97,7 +114,9 @@ export default function Assistant({ open, onClose, context, onAction }) {
       <div className="assistant-input-row">
         <input
           className="repo-input" style={{ flex: 1 }}
-          placeholder={context?.report ? 'Ask about the current analysis…' : 'Analyze code first, then ask…'}
+          placeholder={scope === 'repository'
+            ? (context?.repo?.url ? 'Ask about the current repository…' : 'Scan a repository first, then ask…')
+            : (context?.report ? 'Ask about the current analysis…' : 'Analyze code first, then ask…')}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && send()}

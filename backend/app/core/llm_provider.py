@@ -6,20 +6,36 @@ deterministic. An optional LLM can orchestrate the Assistant's real tools
 (backend/app/assistant/tools.py) via OpenAI-compatible function/tool
 calling when configured via env:
 
-    LLM_PROVIDER  - "openai" | "groq" | "gemini" | "local" (picks a preset
-                    base_url below); defaults to "openai"
+    LLM_PROVIDER  - "openai" | "groq" | "gemini" | "ollama" | "local" (picks
+                    a preset base_url below); defaults to "openai". "ollama"
+                    and "local" are the same preset (Ollama's own default
+                    OpenAI-compatible port) - "ollama" is the clearer name,
+                    "local" kept for back-compat with anything already set to it.
     LLM_BASE_URL  - explicit override of the base_url, for any other
                     OpenAI-compatible endpoint (takes priority over PROVIDER)
-    LLM_API_KEY   - API key (never hard-coded, never committed)
-    LLM_MODEL     - model name (default gpt-4o-mini)
+    LLM_API_KEY   - API key (never hard-coded, never committed). Ollama does
+                    not check this at all - any non-empty placeholder string
+                    works; it only needs to be non-empty because llm_available()
+                    gates on its presence (the same gate used for real cloud
+                    keys, so there is exactly one on/off switch, not two).
+    LLM_MODEL     - model name (default gpt-4o-mini; e.g. qwen2.5:7b-instruct-q4_0
+                    for Ollama - must match a model already pulled locally
+                    via `ollama pull <name>`, this file never pulls one itself)
+
+Phase 14 (Ollama): this is the SAME code path as any cloud provider - Ollama
+just happens to be reachable on localhost with no real auth. Every call
+still goes through the identical try/except-and-return-None shape below, so
+"Ollama isn't running" is just another network failure: a connection-refused
+error returns in milliseconds (not a hang), the caller gets None, and the
+deterministic engine answers instead - the app never blocks on a local model
+that isn't up.
 
 When no key is configured, every caller falls back to the deterministic
-engine - no fake "AI" claims, no network calls. This file has no network
-calls exercised in Phase 6 either way (no key is configured in this repo);
-the tool-calling request/response shape below follows the published OpenAI
-Chat Completions "tools" format, which Groq, a local Ollama/vLLM server,
-and Gemini's OpenAI-compatibility endpoint all also implement - genuinely
-"plug in later", not merely a plan to.
+engine - no fake "AI" claims, no network calls. The tool-calling
+request/response shape below follows the published OpenAI Chat Completions
+"tools" format, which Groq, a local Ollama/vLLM server, and Gemini's
+OpenAI-compatibility endpoint all also implement - genuinely "plug in
+later", not merely a plan to.
 """
 from __future__ import annotations
 
@@ -29,8 +45,11 @@ PROVIDER_BASE_URLS = {
     "openai": "https://api.openai.com/v1",
     "groq": "https://api.groq.com/openai/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
-    "local": "http://localhost:11434/v1",   # Ollama's default OpenAI-compatible port
+    "local": "http://localhost:11434/v1",    # Ollama's default OpenAI-compatible port
+    "ollama": "http://localhost:11434/v1",   # explicit alias - "local" is kept for back-compat
 }
+
+LOCAL_PROVIDERS = {"local", "ollama"}
 
 
 def llm_available() -> bool:

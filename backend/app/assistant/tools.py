@@ -303,6 +303,22 @@ TOOL_SCHEMAS = [
 ]
 
 
+# Phase 14: which tools make sense in each of the assistant's two scoped
+# contexts (agent.py's SYSTEM_PROMPT_ANALYZE / SYSTEM_PROMPT_REPOSITORY).
+# "analyze_file" is in both - it already handles either the single open
+# file (no path) or a path into the currently loaded repository scan.
+_ANALYZE_SCOPE_TOOLS = {
+    "list_findings", "explain_finding", "get_function_risk", "get_scores",
+    "generate_fix", "apply_fix", "run_code", "open_in_editor", "analyze_file",
+}
+_REPOSITORY_SCOPE_TOOLS = {"analyze_repository", "analyze_file"}
+
+TOOL_SCHEMAS_BY_SCOPE = {
+    "analyze": [s for s in TOOL_SCHEMAS if s["function"]["name"] in _ANALYZE_SCOPE_TOOLS],
+    "repository": [s for s in TOOL_SCHEMAS if s["function"]["name"] in _REPOSITORY_SCOPE_TOOLS],
+}
+
+
 def execute_tool(name: str, args: dict, ctx: dict) -> dict:
     """Never raises - a malformed tool call (from a real LLM, or anywhere
     else) must never crash the request, only return a clear error the

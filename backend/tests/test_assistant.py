@@ -354,3 +354,130 @@ def test_llm_loop_malformed_tool_arguments_never_crash_the_request(monkeypatch):
     result = agent._run_llm("list findings", ctx)
     assert result is not None
     assert "Handled without crashing" in result["reply"]
+
+
+# ------------------------------------------------------------- Phase 14: scoped contexts
+
+def test_build_context_infers_repository_scope_from_repo_only_payload():
+    """An explicit `scope` from the frontend always wins; an older/test
+    caller that never sends one should still get a sensible inference
+    rather than silently defaulting to "analyze" when it clearly only gave
+    repo info and no report."""
+    ctx = agent.build_context({"repo": {"url": "https://github.com/a/b", "stored_id": 5}})
+    assert ctx["scope"] == "repository"
+    assert ctx["repo_url"] == "https://github.com/a/b"
+
+
+def test_build_context_infers_analyze_scope_from_report_payload():
+    ctx = agent.build_context({"report": analyze_code(VULN_CODE, "a.py"), "code": VULN_CODE, "filename": "a.py"})
+    assert ctx["scope"] == "analyze"
+
+
+def test_build_context_respects_an_explicit_scope_even_against_old_inference_rules():
+    ctx = agent.build_context({"scope": "repository"})
+    assert ctx["scope"] == "repository"
+
+
+def test_repository_scope_declines_single_file_intents_with_a_clear_mismatch_reply():
+    """"why is my security score low" classifies to the "risk" intent, which
+    fundamentally needs a single open file+report - in repository scope
+    there never is one, so this must say WHY plainly (wrong scope) rather
+    than the generic "_no_report()" message that conflates the two scopes."""
+    ctx = {"scope": "repository", "repo_url": "https://github.com/a/b"}
+    result = agent._run_deterministic("why is my security score low?", ctx)
+    assert result["agent"] == "scope_mismatch"
+    assert "analyze" in result["reply"].lower()
+    assert result["actions"][0]["type"] == "open-analyze"
+
+
+def test_analyze_scope_is_unaffected_by_the_repository_scope_gate():
+    """Same question, "analyze" scope (the default/inferred one for every
+    pre-Phase-14 caller) - must behave exactly as before, real tool-backed
+    answer, not a scope-mismatch message."""
+    ctx = agent.build_context({"report": analyze_code(VULN_CODE, "a.py"), "code": VULN_CODE, "filename": "a.py"})
+    result = agent._run_deterministic("why is my security score low?", ctx)
+    assert result["agent"] == "risk"
+
+
+def test_llm_loop_uses_the_repository_scoped_system_prompt_and_tool_subset(monkeypatch):
+    """In repository scope the LLM must never even be OFFERED single-file
+    tools like run_code/generate_fix - proves both the system prompt and
+    the tool schema list passed to the provider are the repository-scoped
+    ones, not the full default set."""
+    monkeypatch.setattr(agent, "llm_available", lambda: True)
+    captured = {}
+
+    def fake(messages, schemas, max_tokens=600):
+        captured["system"] = messages[0]["content"]
+        captured["tool_names"] = {s["function"]["name"] for s in schemas}
+        return {"role": "assistant", "content": "A repository-scoped answer.", "tool_calls": []}
+
+    monkeypatch.setattr(agent, "llm_chat_with_tools", fake)
+    monkeypatch.setattr(agent, "llm_config", lambda: {"model": "fake-model-1", "configured": True, "provider": "ollama"})
+    ctx = {"scope": "repository", "repo_url": "https://github.com/a/b"}
+    result = agent._run_llm("what's the riskiest file", ctx)
+    assert result is not None
+    assert "Repository Assistant" in captured["system"]
+    assert "run_code" not in captured["tool_names"]
+    assert "generate_fix" not in captured["tool_names"]
+    assert "analyze_repository" in captured["tool_names"]
+
+
+def test_grounding_line_names_the_real_repo_url_not_a_placeholder():
+    """Live-observed bug: qwen2.5:7b-instruct-q4_0 called analyze_repository
+    with a hallucinated url="https://github.com/username/repository"
+    placeholder while a REAL repo was loaded in ctx, because the system
+    prompt never told it what the real URL actually was. The fix is to
+    name it directly."""
+    line = agent._grounding_line({"repo_url": "https://github.com/karpathy/micrograd"}, "repository")
+    assert "https://github.com/karpathy/micrograd" in line
+    assert "never invent" in line.lower()
+
+
+def test_grounding_line_says_plainly_when_no_repository_is_loaded():
+    line = agent._grounding_line({}, "repository")
+    assert "no repository is currently loaded" in line.lower()
+
+
+def test_grounding_line_names_the_real_open_file_in_analyze_scope():
+    line = agent._grounding_line({"filename": "app.py"}, "analyze")
+    assert "app.py" in line
+
+
+def test_llm_loop_system_prompt_is_grounded_with_the_real_repo_url(monkeypatch):
+    """Proves the fix end-to-end at the point it actually matters: the
+    exact system prompt string handed to the provider for a real repo-
+    scoped request contains the REAL url, not just that _grounding_line()
+    can produce the right text in isolation."""
+    monkeypatch.setattr(agent, "llm_available", lambda: True)
+    captured = {}
+
+    def fake(messages, schemas, max_tokens=600):
+        captured["system"] = messages[0]["content"]
+        return {"role": "assistant", "content": "ok", "tool_calls": []}
+
+    monkeypatch.setattr(agent, "llm_chat_with_tools", fake)
+    monkeypatch.setattr(agent, "llm_config", lambda: {"model": "fake-model-1", "configured": True})
+    ctx = {"scope": "repository", "repo_url": "https://github.com/karpathy/micrograd"}
+    agent._run_llm("scan this repository", ctx)
+    assert "https://github.com/karpathy/micrograd" in captured["system"]
+
+
+def test_llm_loop_tags_a_local_ollama_answer_with_a_local_suffix(monkeypatch):
+    monkeypatch.setattr(agent, "llm_available", lambda: True)
+    monkeypatch.setattr(agent, "llm_chat_with_tools",
+                         lambda *a, **k: {"role": "assistant", "content": "Hi.", "tool_calls": []})
+    monkeypatch.setattr(agent, "llm_config",
+                         lambda: {"model": "qwen2.5:7b-instruct-q4_0", "configured": True, "provider": "ollama"})
+    result = agent._run_llm("hello", {})
+    assert result["engine"] == "llm:qwen2.5:7b-instruct-q4_0 (local)"
+
+
+def test_llm_loop_does_not_tag_a_cloud_answer_as_local(monkeypatch):
+    monkeypatch.setattr(agent, "llm_available", lambda: True)
+    monkeypatch.setattr(agent, "llm_chat_with_tools",
+                         lambda *a, **k: {"role": "assistant", "content": "Hi.", "tool_calls": []})
+    monkeypatch.setattr(agent, "llm_config",
+                         lambda: {"model": "gpt-4o-mini", "configured": True, "provider": "openai"})
+    result = agent._run_llm("hello", {})
+    assert result["engine"] == "llm:gpt-4o-mini"
