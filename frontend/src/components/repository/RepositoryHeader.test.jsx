@@ -7,6 +7,7 @@ const retryFailedFiles = vi.fn()
 const cancelRepositoryScan = vi.fn().mockResolvedValue({ success: true })
 const repositoryFixAll = vi.fn()
 const fetchRepository = vi.fn()
+const fetchRepoFile = vi.fn()
 const analyzeCode = vi.fn()
 
 vi.mock('../../api.js', async () => {
@@ -17,6 +18,7 @@ vi.mock('../../api.js', async () => {
     cancelRepositoryScan: (...a) => cancelRepositoryScan(...a),
     repositoryFixAll: (...a) => repositoryFixAll(...a),
     fetchRepository: (...a) => fetchRepository(...a),
+    fetchRepoFile: (...a) => fetchRepoFile(...a),
     analyzeCode: (...a) => analyzeCode(...a),
   }
 })
@@ -83,6 +85,10 @@ describe('RepositoryHeader - Retry failed files', () => {
 
     await waitFor(() => expect(onRetried).toHaveBeenCalledTimes(1))
     expect(onRetried.mock.calls[0][0].files_scanned).toBe(6)
+    // Phase 13c: the retry stream's payload never carries stored_id either -
+    // without re-attaching it, "Fix All"/"Re-analyze repository" would
+    // vanish/disable after a retry too.
+    expect(onRetried.mock.calls[0][0].stored_id).toBe(7)
   })
 
   it('cancel sends the same scan_id the retry call used', async () => {
@@ -129,7 +135,11 @@ describe('RepositoryHeader - repo-wide Auto-Fix All (Phase 10 item 4)', () => {
     expect(screen.getByText(/never written back to any real repository/i)).toBeInTheDocument()
 
     await waitFor(() => expect(fetchRepository).toHaveBeenCalledWith(1))
-    await waitFor(() => expect(onRetried).toHaveBeenCalledWith(reloadedScan))
+    // Phase 13c: stored_id must be re-attached from the reload wrapper's
+    // own id - reloaded.scan never carries it, and every button gated on
+    // repo.stored_id (Fix All itself included) would otherwise vanish
+    // after this very reload.
+    await waitFor(() => expect(onRetried).toHaveBeenCalledWith({ ...reloadedScan, stored_id: 1 }))
   })
 
   it('clears any pending in-viewer-fix files after a successful reload (Phase 13) - they would otherwise go stale', async () => {
@@ -182,22 +192,48 @@ describe('RepositoryHeader - repo-wide Auto-Fix All (Phase 10 item 4)', () => {
 })
 
 describe('RepositoryHeader - Re-analyze repository (Phase 12)', () => {
-  beforeEach(() => { analyzeCode.mockReset() })
+  beforeEach(() => { analyzeCode.mockReset(); fetchRepoFile.mockReset() })
 
-  function repoWithFiles() {
+  function repoWithFiles(overrides = {}) {
     return repo({
+      stored_id: 1,
       files: [
         { file: 'a.py', language: 'python', security_score: 60, quality: 70, bug_probability: 0.4,
           counts: { critical: 0, high: 1, medium: 0, low: 0, total: 1 }, findings: [{ rule_id: 'R1', type: 'security', severity: 'high', line: 1 }] },
       ],
       findings: { critical: 0, high: 1, medium: 0, low: 0, total: 1 }, avg_quality_score: 70,
+      ...overrides,
     })
   }
 
-  it('is disabled with no count when there are no pending files', () => {
-    render(<RepositoryHeader repo={repoWithFiles()} />)
+  it('is disabled only when the repo has no stored_id at all (never saved)', () => {
+    render(<RepositoryHeader repo={repoWithFiles({ stored_id: null })} />)
     const btn = screen.getByRole('button', { name: /^re-analyze repository$/i })
     expect(btn).toBeDisabled()
+  })
+
+  it('stays enabled with no count when nothing is pending (Phase 13c) - a real user reported it looking broken/disabled here', () => {
+    render(<RepositoryHeader repo={repoWithFiles()} />)
+    const btn = screen.getByRole('button', { name: /^re-analyze repository$/i })
+    expect(btn).toBeEnabled()
+  })
+
+  it('with nothing pending, clicking it force-reanalyzes every file in the repo from stored content, never GitHub', async () => {
+    fetchRepoFile.mockResolvedValue('import json\n')
+    analyzeCode.mockResolvedValue({
+      language: 'python',
+      summary: { risk_level: 'LOW', security_score: 100, bug_probability: 0.1, grade: 'A', counts: { total: 0, critical: 0, high: 0, medium: 0, low: 0 } },
+      quality: { score: 95 }, findings: [], hotspots: [],
+    })
+    const onRetried = vi.fn()
+    render(<RepositoryHeader repo={repoWithFiles()} onRetried={onRetried} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /^re-analyze repository$/i }))
+
+    await waitFor(() => expect(fetchRepoFile).toHaveBeenCalledWith(1, 'a.py'))
+    await waitFor(() => expect(analyzeCode).toHaveBeenCalledWith('import json\n', 'a.py'))
+    await waitFor(() => expect(onRetried).toHaveBeenCalledTimes(1))
+    expect(onRetried.mock.calls[0][0].findings.total).toBe(0)
   })
 
   it('is enabled and shows a count when files are pending, and does not show the stale banner otherwise', () => {

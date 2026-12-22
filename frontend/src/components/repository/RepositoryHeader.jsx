@@ -4,7 +4,7 @@ import { Card, CardBody } from '../ui/Card.jsx'
 import { Badge } from '../ui/Badge.jsx'
 import { Button } from '../ui/Button.jsx'
 import { Dialog } from '../ui/Dialog.jsx'
-import { exportSarif, retryFailedFiles, repositoryFixAll, fetchRepository, cancelRepositoryScan, analyzeCode, normalizeError } from '../../api.js'
+import { exportSarif, retryFailedFiles, repositoryFixAll, fetchRepository, fetchRepoFile, cancelRepositoryScan, analyzeCode, normalizeError } from '../../api.js'
 import { downloadBlob, downloadBase64 } from '../../lib/download.js'
 import { flattenRepoFindings, mergeManyFilesIntoRepo } from '../../lib/repoAggregate.js'
 
@@ -40,16 +40,35 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
    * doesn't block the rest: it stays marked pending (and reported) while
    * every other file's result is still folded in and the dashboard still
    * updates for those.
+   *
+   * Phase 13c: a real user reported this button as "not working" after
+   * Fix All - hovering it showed "No in-viewer fixes are pending
+   * re-analysis" and it was genuinely disabled, since Fix All's own
+   * reload already reconciles everything it touched and clears
+   * `pendingFiles`. That is technically correct but was not what the
+   * button actually needs to do for someone who just wants a plain, always
+   * -available "force a fresh re-check of this repo" action - a legitimate
+   * ask on its own, and a real safety net against ANY other way a file's
+   * stored baseline could end up stale (Phase 13b traced one such case to
+   * an unreproduced historical quirk, not something to assume can never
+   * happen again). So: when nothing is specifically pending, the button
+   * stays enabled and instead re-analyzes EVERY file currently in `repo`
+   * from its already-fetched/stored content (never a fresh GitHub clone) -
+   * a real, full, on-demand recheck, not a no-op.
    */
   const runRepoReanalyze = async () => {
-    if (!pendingPaths.length || reanalyzing) return
+    if (reanalyzing) return
+    const isFullPass = pendingPaths.length === 0
+    const targets = isFullPass ? (repo.files || []).map((f) => f.file) : pendingPaths
+    if (!targets.length) return
     setReanalyzing(true); setReanalyzeError(null)
     const patches = {}
     const succeeded = []
     const failed = []
-    for (const path of pendingPaths) {
+    for (const path of targets) {
       try {
-        const report = await analyzeCode(pendingFiles[path], path)
+        const content = isFullPass ? await fetchRepoFile(repo.stored_id, path) : pendingFiles[path]
+        const report = await analyzeCode(content, path)
         patches[path] = {
           status: 'ANALYZED',
           language: report.language,
@@ -68,9 +87,11 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
       }
     }
     if (Object.keys(patches).length) onRetried?.(mergeManyFilesIntoRepo(repo, patches))
-    onReanalyzed?.(succeeded)
+    if (!isFullPass) onReanalyzed?.(succeeded)
     setReanalyzeError(failed.length
-      ? `${failed.length} of ${pendingPaths.length} file(s) failed to re-analyze - still marked pending, safe to retry.`
+      ? isFullPass
+        ? `${failed.length} of ${targets.length} file(s) could not be re-analyzed (content unavailable or a transient error) - the rest were updated.`
+        : `${failed.length} of ${pendingPaths.length} file(s) failed to re-analyze - still marked pending, safe to retry.`
       : null)
     setReanalyzing(false)
   }
@@ -89,7 +110,17 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
         // is the one source of truth; reconstructing it client-side risks
         // showing stale per-file rows next to fresh totals.
         const reloaded = await fetchRepository(repo.stored_id)
-        onRetried?.(reloaded.scan)
+        // Phase 13c: `reloaded.scan` is the backend's stored scan payload,
+        // which never carries `stored_id` (that only exists on the DB row
+        // wrapper, `reloaded.id`) - the exact same gap RepositoryDetail.jsx
+        // was already patched for. Without re-attaching it here, EVERY
+        // button gated on `repo.stored_id` (this one, "Fix All" itself,
+        // "Retry failed", the new always-on "Re-analyze repository") would
+        // silently vanish/disable after the very first Fix All run on the
+        // live (unsaved) Repository page - a real bug a user reported as
+        // "the re-analyze button doesn't work", confirmed live: "Fix All
+        // (repo-wide)" itself disappeared after running once.
+        onRetried?.({ ...reloaded.scan, stored_id: reloaded.id })
         // The reload above is now the one source of truth for every file,
         // including any this session had locally fixed-but-not-yet-folded-
         // in (Phase 12's pendingFiles) - keeping those marked pending would
@@ -136,7 +167,10 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
       const updated = await retryFailedFiles(repo.stored_id, (evt) => {
         if (typeof evt.progress === 'number') setRetryProgress({ current: evt.progress, total: evt.total ?? errored })
       }, scanId)
-      onRetried?.(updated)
+      // Same gap as runRepoFixAll just above: the retry stream's "done"
+      // payload is the raw scan dict, never the stored_id - re-attach it
+      // (retry never changes which repo this is, so reuse the current one).
+      onRetried?.({ ...updated, stored_id: repo.stored_id })
     } catch (e) {
       setRetryError(normalizeError(e, 'Retry failed.'))
     } finally {
@@ -185,10 +219,10 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
               size="sm"
               onClick={runRepoReanalyze}
               loading={reanalyzing}
-              disabled={reanalyzing || !pendingPaths.length}
+              disabled={reanalyzing || repo.stored_id == null}
               title={pendingPaths.length
                 ? `${pendingPaths.length} file(s) have an applied fix not yet reflected in these totals`
-                : 'No in-viewer fixes are pending re-analysis'}
+                : 'Force a fresh re-analysis of every file in this repo, from its stored content (no GitHub re-download)'}
             >
               <RefreshCw className="size-4" /> Re-analyze repository{pendingPaths.length ? ` (${pendingPaths.length})` : ''}
             </Button>
