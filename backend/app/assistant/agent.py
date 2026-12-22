@@ -98,6 +98,27 @@ SYSTEM_PROMPT_REPOSITORY = (
     "plainly and point the user to the Repository tab instead of guessing."
 )
 
+# Appended to BOTH scoped prompts (Phase 14 follow-up): a tool's
+# bug_probability field is a raw decimal (e.g. 0.376) - every UI surface
+# that shows this same number (score cards, hotspots, Fix panels, the
+# repository dashboard) rounds it to a whole-number percent, never shows
+# the raw decimal. A model answer that parrots "0.376" verbatim is
+# honest but inconsistent with literally everywhere else in the app the
+# user sees this exact figure, and - as important - CLAUDE.md's own rule
+# ("never show a probability without that context") was never actually
+# wired into the LLM path at all; only the deterministic conceptprob/risk
+# handlers stated the "signal, not certainty" caveat.
+_PROBABILITY_FORMATTING_RULE = (
+    "\n\nWhen you report bug_probability/P(defect) from a tool result, it is "
+    "a decimal (0.376 means 38%) - always present it as a rounded whole-"
+    "number percentage, matching how every score card and chart in this app "
+    "already shows it, never the raw decimal. Always add, in your own words, "
+    "that it is the trained model's structural signal - not a certainty and "
+    "not proof a bug exists."
+)
+SYSTEM_PROMPT_ANALYZE = SYSTEM_PROMPT_ANALYZE + _PROBABILITY_FORMATTING_RULE
+SYSTEM_PROMPT_REPOSITORY = SYSTEM_PROMPT_REPOSITORY + _PROBABILITY_FORMATTING_RULE
+
 # Intents whose handler fundamentally needs a single open file+report - in
 # "repository" scope these never have one (the frontend does not send
 # report/code there at all, see AppShell.jsx), so routing to them would just

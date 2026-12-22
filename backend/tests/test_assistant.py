@@ -488,6 +488,20 @@ def test_llm_loop_system_prompt_is_grounded_with_the_real_repo_url(monkeypatch):
     assert "https://github.com/karpathy/micrograd" in captured["system"]
 
 
+def test_both_scoped_system_prompts_instruct_percent_formatting_and_the_signal_caveat():
+    """bug_probability from a tool is a raw decimal (0.376) - every UI
+    surface in this app (score cards, hotspots, Fix panels, the repo
+    dashboard) rounds it to a whole-number percent and never shows the
+    decimal; the deterministic engine's own conceptprob/risk handlers
+    already state the "signal, not certainty" caveat. A real live answer
+    once said "Your bug probability is 0.376." with no caveat at all -
+    inconsistent with literally everywhere else the user sees this same
+    number. Both scoped prompts must carry this instruction."""
+    for prompt in (agent.SYSTEM_PROMPT_ANALYZE, agent.SYSTEM_PROMPT_REPOSITORY):
+        assert "percentage" in prompt.lower()
+        assert "not a certainty" in prompt.lower()
+
+
 def test_llm_loop_tags_a_local_ollama_answer_with_a_local_suffix(monkeypatch):
     monkeypatch.setattr(agent, "llm_available", lambda: True)
     monkeypatch.setattr(agent, "llm_chat_with_tools",
