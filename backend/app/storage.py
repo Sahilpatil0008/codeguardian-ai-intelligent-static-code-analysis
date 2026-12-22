@@ -23,11 +23,22 @@ from pathlib import Path
 from .core.redact import redact_secrets
 
 _DB_LOCK = threading.Lock()
-DEFAULT_DB = Path(__file__).resolve().parent.parent / "data" / "codeguardian.db"
+_BACKEND_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DB = _BACKEND_ROOT / "data" / "codeguardian.db"
 
 
 def _db_path() -> Path:
-    return Path(os.environ.get("CG_DB_PATH", str(DEFAULT_DB)))
+    """Always an absolute path, anchored to the backend package location -
+    never to the process's current working directory. DEFAULT_DB is already
+    absolute (derived from __file__). A CG_DB_PATH override is honored, but
+    a *relative* override is resolved against _BACKEND_ROOT, not cwd, so
+    starting uvicorn from a different directory can never silently point
+    at a different (or empty) database file."""
+    raw = os.environ.get("CG_DB_PATH")
+    if not raw:
+        return DEFAULT_DB
+    p = Path(raw)
+    return p if p.is_absolute() else (_BACKEND_ROOT / p)
 
 
 def _keep() -> int:
