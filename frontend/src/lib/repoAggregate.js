@@ -83,12 +83,25 @@ export function aggregateFileEntries(filesList) {
  * (counts, security_score, bug_probability, quality, language, findings).
  */
 export function mergeFileIntoRepo(repo, filePath, patch) {
+  return mergeManyFilesIntoRepo(repo, { [filePath]: patch })
+}
+
+/**
+ * Same as `mergeFileIntoRepo`, but folds patches for several files into the
+ * repo in one pass (one aggregate recompute, not N) - what "Re-analyze
+ * repository" uses after re-running analysis on every file with pending,
+ * unreconciled local edits (fixes applied in this session that a prior
+ * on-demand analyze never successfully folded in, e.g. because that call
+ * failed).
+ */
+export function mergeManyFilesIntoRepo(repo, patchesByPath) {
   const files = repo.files || []
-  const idx = files.findIndex((f) => f.file === filePath)
-  const merged = idx === -1
-    ? { file: filePath, ...patch }
-    : { ...files[idx], ...patch, file: filePath }
-  const nextFiles = idx === -1 ? [...files, merged] : files.map((f, i) => (i === idx ? merged : f))
+  const byPath = new Map(files.map((f) => [f.file, f]))
+  for (const [filePath, patch] of Object.entries(patchesByPath)) {
+    const existing = byPath.get(filePath)
+    byPath.set(filePath, existing ? { ...existing, ...patch, file: filePath } : { file: filePath, ...patch })
+  }
+  const nextFiles = [...byPath.values()]
   return { ...repo, files: nextFiles, ...aggregateFileEntries(nextFiles) }
 }
 

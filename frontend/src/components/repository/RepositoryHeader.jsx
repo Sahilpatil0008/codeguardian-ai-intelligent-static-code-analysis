@@ -4,9 +4,9 @@ import { Card, CardBody } from '../ui/Card.jsx'
 import { Badge } from '../ui/Badge.jsx'
 import { Button } from '../ui/Button.jsx'
 import { Dialog } from '../ui/Dialog.jsx'
-import { exportSarif, retryFailedFiles, repositoryFixAll, fetchRepository, cancelRepositoryScan, normalizeError } from '../../api.js'
+import { exportSarif, retryFailedFiles, repositoryFixAll, fetchRepository, cancelRepositoryScan, analyzeCode, normalizeError } from '../../api.js'
 import { downloadBlob, downloadBase64 } from '../../lib/download.js'
-import { flattenRepoFindings } from '../../lib/repoAggregate.js'
+import { flattenRepoFindings, mergeManyFilesIntoRepo } from '../../lib/repoAggregate.js'
 
 const RISK_TONE = { CRITICAL: 'danger', HIGH: 'danger', MEDIUM: 'warning', LOW: 'success' }
 
@@ -15,7 +15,7 @@ const RISK_TONE = { CRITICAL: 'danger', HIGH: 'danger', MEDIUM: 'warning', LOW: 
  * scan ran against (when GitHub's API returned one), and how much of this
  * scan was served from the per-file cache.
  */
-export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
+export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingFiles = {}, onReanalyzed }) {
   const [exportOpen, setExportOpen] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [retryProgress, setRetryProgress] = useState(null)
@@ -26,6 +26,54 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
   const [fixAllResult, setFixAllResult] = useState(null)
   const [fixAllError, setFixAllError] = useState(null)
   const [fixAllOpen, setFixAllOpen] = useState(false)
+
+  const [reanalyzing, setReanalyzing] = useState(false)
+  const [reanalyzeError, setReanalyzeError] = useState(null)
+  const pendingPaths = Object.keys(pendingFiles)
+
+  /**
+   * Phase 12: re-runs real analysis (the same /api/analyze pipeline the
+   * Analyze page and per-file "Re-analyze this file" button use) on every
+   * file with a locally-applied fix that hasn't been folded into `repo`
+   * yet - reusing content already fetched/patched in this session, never a
+   * fresh clone/download from GitHub. One file failing to re-analyze
+   * doesn't block the rest: it stays marked pending (and reported) while
+   * every other file's result is still folded in and the dashboard still
+   * updates for those.
+   */
+  const runRepoReanalyze = async () => {
+    if (!pendingPaths.length || reanalyzing) return
+    setReanalyzing(true); setReanalyzeError(null)
+    const patches = {}
+    const succeeded = []
+    const failed = []
+    for (const path of pendingPaths) {
+      try {
+        const report = await analyzeCode(pendingFiles[path], path)
+        patches[path] = {
+          status: 'ANALYZED',
+          language: report.language,
+          risk_level: report.summary.risk_level,
+          security_score: report.summary.security_score,
+          bug_probability: report.summary.bug_probability,
+          grade: report.summary.grade,
+          quality: report.quality.score,
+          counts: report.summary.counts,
+          findings: report.findings,
+          hotspots: report.hotspots,
+        }
+        succeeded.push(path)
+      } catch {
+        failed.push(path)
+      }
+    }
+    if (Object.keys(patches).length) onRetried?.(mergeManyFilesIntoRepo(repo, patches))
+    onReanalyzed?.(succeeded)
+    setReanalyzeError(failed.length
+      ? `${failed.length} of ${pendingPaths.length} file(s) failed to re-analyze - still marked pending, safe to retry.`
+      : null)
+    setReanalyzing(false)
+  }
 
   const runRepoFixAll = async () => {
     if (!repo.stored_id) return
@@ -126,6 +174,18 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
             <Button variant="secondary" size="sm" onClick={() => setExportOpen(true)}>
               <Download className="size-4" /> Export
             </Button>
+            <Button
+              variant={pendingPaths.length ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={runRepoReanalyze}
+              loading={reanalyzing}
+              disabled={reanalyzing || !pendingPaths.length}
+              title={pendingPaths.length
+                ? `${pendingPaths.length} file(s) have an applied fix not yet reflected in these totals`
+                : 'No in-viewer fixes are pending re-analysis'}
+            >
+              <RefreshCw className="size-4" /> Re-analyze repository{pendingPaths.length ? ` (${pendingPaths.length})` : ''}
+            </Button>
             {repo.stored_id != null && (
               <Button variant="primary" size="sm" onClick={runRepoFixAll} loading={fixingAll} disabled={fixingAll}>
                 <Wrench className="size-4" /> Fix All (repo-wide)
@@ -135,6 +195,14 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
         </div>
         {fixAllError && (
           <div className="mt-2 rounded-md border border-critical/30 bg-critical/10 px-3 py-2 text-xs text-critical">{fixAllError}</div>
+        )}
+        {reanalyzeError && (
+          <div className="mt-2 rounded-md border border-critical/30 bg-critical/10 px-3 py-2 text-xs text-critical">{reanalyzeError}</div>
+        )}
+        {!reanalyzeError && pendingPaths.length > 0 && (
+          <div className="mt-2 rounded-md border border-medium/30 bg-medium/10 px-3 py-2 text-xs text-text">
+            ⚠ {pendingPaths.length} file(s) have a fix applied in the viewer that isn't reflected in these totals yet — click <b>Re-analyze repository</b> above.
+          </div>
         )}
 
         {repo.partial && (

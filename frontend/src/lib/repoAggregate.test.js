@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { flattenRepoFindings, repoAsReportShape, repoFilesToCityBlocks, aggregateFileEntries, mergeFileIntoRepo } from './repoAggregate.js'
+import { flattenRepoFindings, repoAsReportShape, repoFilesToCityBlocks, aggregateFileEntries, mergeFileIntoRepo, mergeManyFilesIntoRepo } from './repoAggregate.js'
 import { computeSecurityRating, evaluateQualityGate } from './ratings.js'
 
 function repo() {
@@ -114,5 +114,32 @@ describe('mergeFileIntoRepo', () => {
     expect(updated.files[0].file).toBe('new.py')
     expect(updated.findings.total).toBe(1)
     expect(updated.risk_level).toBe('MEDIUM')
+  })
+})
+
+describe('mergeManyFilesIntoRepo', () => {
+  it('folds patches for several files into one aggregate recompute, same result as merging one at a time', () => {
+    const repo = {
+      files: [
+        { file: 'a.py', language: 'python', security_score: 60, quality: 70, bug_probability: 0.4,
+          counts: { critical: 0, high: 1, medium: 0, low: 0, total: 1 }, findings: [{ rule_id: 'R1', type: 'security', severity: 'high', line: 1 }] },
+        { file: 'b.py', language: 'python', security_score: 50, quality: 60, bug_probability: 0.5,
+          counts: { critical: 1, high: 0, medium: 0, low: 0, total: 1 }, findings: [{ rule_id: 'R2', type: 'security', severity: 'critical', line: 2 }] },
+      ],
+    }
+    const updated = mergeManyFilesIntoRepo(repo, {
+      'a.py': { security_score: 100, quality: 95, bug_probability: 0.1, counts: { critical: 0, high: 0, medium: 0, low: 0, total: 0 }, findings: [] },
+      'b.py': { security_score: 100, quality: 95, bug_probability: 0.1, counts: { critical: 0, high: 0, medium: 0, low: 0, total: 0 }, findings: [] },
+    })
+    expect(updated.files).toHaveLength(2)
+    expect(updated.findings).toEqual({ critical: 0, high: 0, medium: 0, low: 0, total: 0 })
+    expect(updated.risk_level).toBe('LOW')
+    expect(updated.avg_security_score).toBe(100)
+  })
+
+  it('preserves untouched files unchanged', () => {
+    const repo = { files: [{ file: 'a.py', language: 'python', security_score: 60, counts: { total: 0, critical: 0, high: 0, medium: 0, low: 0 } }] }
+    const updated = mergeManyFilesIntoRepo(repo, {})
+    expect(updated.files).toEqual(repo.files)
   })
 })

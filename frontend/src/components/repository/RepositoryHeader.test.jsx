@@ -7,6 +7,7 @@ const retryFailedFiles = vi.fn()
 const cancelRepositoryScan = vi.fn().mockResolvedValue({ success: true })
 const repositoryFixAll = vi.fn()
 const fetchRepository = vi.fn()
+const analyzeCode = vi.fn()
 
 vi.mock('../../api.js', async () => {
   const actual = await vi.importActual('../../api.js')
@@ -16,6 +17,7 @@ vi.mock('../../api.js', async () => {
     cancelRepositoryScan: (...a) => cancelRepositoryScan(...a),
     repositoryFixAll: (...a) => repositoryFixAll(...a),
     fetchRepository: (...a) => fetchRepository(...a),
+    analyzeCode: (...a) => analyzeCode(...a),
   }
 })
 
@@ -151,5 +153,86 @@ describe('RepositoryHeader - repo-wide Auto-Fix All (Phase 10 item 4)', () => {
     render(<RepositoryHeader repo={repo({ stored_id: 2 })} />)
     fireEvent.click(screen.getByRole('button', { name: /fix all \(repo-wide\)/i }))
     expect(await screen.findByText(/server exploded/i)).toBeInTheDocument()
+  })
+})
+
+describe('RepositoryHeader - Re-analyze repository (Phase 12)', () => {
+  beforeEach(() => { analyzeCode.mockReset() })
+
+  function repoWithFiles() {
+    return repo({
+      files: [
+        { file: 'a.py', language: 'python', security_score: 60, quality: 70, bug_probability: 0.4,
+          counts: { critical: 0, high: 1, medium: 0, low: 0, total: 1 }, findings: [{ rule_id: 'R1', type: 'security', severity: 'high', line: 1 }] },
+      ],
+      findings: { critical: 0, high: 1, medium: 0, low: 0, total: 1 }, avg_quality_score: 70,
+    })
+  }
+
+  it('is disabled with no count when there are no pending files', () => {
+    render(<RepositoryHeader repo={repoWithFiles()} />)
+    const btn = screen.getByRole('button', { name: /^re-analyze repository$/i })
+    expect(btn).toBeDisabled()
+  })
+
+  it('is enabled and shows a count when files are pending, and does not show the stale banner otherwise', () => {
+    render(<RepositoryHeader repo={repoWithFiles()} pendingFiles={{ 'a.py': 'new content' }} />)
+    const btn = screen.getByRole('button', { name: /re-analyze repository \(1\)/i })
+    expect(btn).toBeEnabled()
+    expect(screen.getByText(/isn't reflected in these totals yet/i)).toBeInTheDocument()
+  })
+
+  it('re-analyzes every pending file, folds the results into the repo, and reports which succeeded', async () => {
+    analyzeCode.mockResolvedValue({
+      language: 'python',
+      summary: { risk_level: 'LOW', security_score: 100, bug_probability: 0.1, grade: 'A', counts: { total: 0, critical: 0, high: 0, medium: 0, low: 0 } },
+      quality: { score: 95 }, findings: [], hotspots: [],
+    })
+    const onRetried = vi.fn()
+    const onReanalyzed = vi.fn()
+    render(
+      <RepositoryHeader
+        repo={repoWithFiles()}
+        pendingFiles={{ 'a.py': 'import json\n' }}
+        onRetried={onRetried}
+        onReanalyzed={onReanalyzed}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /re-analyze repository \(1\)/i }))
+
+    await waitFor(() => expect(analyzeCode).toHaveBeenCalledWith('import json\n', 'a.py'))
+    await waitFor(() => expect(onRetried).toHaveBeenCalledTimes(1))
+    const updated = onRetried.mock.calls[0][0]
+    expect(updated.findings).toEqual({ critical: 0, high: 0, medium: 0, low: 0, total: 0 })
+    expect(updated.avg_quality_score).toBe(95)
+    expect(onReanalyzed).toHaveBeenCalledWith(['a.py'])
+  })
+
+  it('a file that fails to re-analyze stays reported as still-pending, without blocking the others', async () => {
+    analyzeCode.mockImplementation((code, path) => {
+      if (path === 'bad.py') return Promise.reject(new Error('parse error'))
+      return Promise.resolve({
+        language: 'python',
+        summary: { risk_level: 'LOW', security_score: 100, bug_probability: 0.1, grade: 'A', counts: { total: 0, critical: 0, high: 0, medium: 0, low: 0 } },
+        quality: { score: 95 }, findings: [], hotspots: [],
+      })
+    })
+    const onRetried = vi.fn()
+    const onReanalyzed = vi.fn()
+    render(
+      <RepositoryHeader
+        repo={repoWithFiles()}
+        pendingFiles={{ 'a.py': 'import json\n', 'bad.py': 'def f(:\n' }}
+        onRetried={onRetried}
+        onReanalyzed={onReanalyzed}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /re-analyze repository \(2\)/i }))
+
+    await waitFor(() => expect(onReanalyzed).toHaveBeenCalledWith(['a.py']))
+    expect(onRetried).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText(/1 of 2 file\(s\) failed to re-analyze/i)).toBeInTheDocument()
   })
 })

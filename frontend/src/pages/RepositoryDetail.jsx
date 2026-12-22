@@ -28,6 +28,15 @@ export default function RepositoryDetail() {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
   const [jumpToPath, setJumpToPath] = useState(null)
+  // path -> content, for every file whose in-viewer fix hasn't been folded
+  // back into `repo` yet (set the moment a fix is applied, cleared once
+  // that file's re-analysis actually succeeds) - lets the repo-wide
+  // "Re-analyze repository" button light up and know exactly what to redo.
+  const [pendingFiles, setPendingFiles] = useState({})
+  const onPendingChange = (path, content) => setPendingFiles((m) => {
+    if (content == null) { const { [path]: _drop, ...rest } = m; return rest }
+    return { ...m, [path]: content }
+  })
 
   useEffect(() => {
     setData(null); setError(null)
@@ -65,7 +74,16 @@ export default function RepositoryDetail() {
         const bugCount = shaped.findings.filter((f) => isReliabilityFinding(f)).length
         return (
           <>
-            <RepositoryHeader repo={repoWithId} onRetried={(updated) => setData((d) => ({ ...d, scan: updated }))} />
+            <RepositoryHeader
+              repo={repoWithId}
+              onRetried={(updated) => setData((d) => ({ ...d, scan: updated }))}
+              pendingFiles={pendingFiles}
+              onReanalyzed={(succeededPaths) => setPendingFiles((m) => {
+                const next = { ...m }
+                for (const p of succeededPaths) delete next[p]
+                return next
+              })}
+            />
             <QualityGateBanner gate={gate} />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <RatingCard title="Security" rating={securityRating} metricValue={securityCount} metricLabel={securityCount === 1 ? 'security finding' : 'security findings'} explanation={RATING_EXPLANATIONS.security} />
@@ -79,6 +97,8 @@ export default function RepositoryDetail() {
               repo={repoWithId}
               jumpToPath={jumpToPath}
               onRepoUpdate={(updated) => setData((d) => ({ ...d, scan: updated }))}
+              pendingFiles={pendingFiles}
+              onPendingChange={onPendingChange}
             />
           </>
         )

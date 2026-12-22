@@ -170,3 +170,55 @@ describe('RepoExplorer - virtualized file tree (large repos)', () => {
     expect(screen.queryByText('f0.py')).not.toBeInTheDocument()
   })
 })
+
+describe('RepoExplorer - explicit Re-analyze (Phase 12)', () => {
+  it('shows "Re-analyze this file" (not "Analyze this file") for an already-ANALYZED file, and it actually updates findings/score', async () => {
+    fetchRepoFile.mockResolvedValue('import os\nos.system(x)\n')
+    analyzeCode.mockResolvedValue({
+      language: 'python',
+      summary: { risk_level: 'LOW', security_score: 100, bug_probability: 0.1, grade: 'A', counts: { total: 0, critical: 0, high: 0, medium: 0, low: 0 } },
+      quality: { score: 95 }, findings: [], hotspots: [],
+    })
+    renderExplorer({ repo: baseRepo() })
+
+    fireEvent.click(screen.getAllByText('bad.py')[0])
+    await waitFor(() => expect(fetchRepoFile).toHaveBeenCalledWith(7, 'bad.py'))
+
+    const btn = await screen.findByRole('button', { name: /re-analyze this file/i })
+    expect(screen.queryByRole('button', { name: /^▶ analyze this file$/i })).not.toBeInTheDocument()
+
+    fireEvent.click(btn)
+    await waitFor(() => expect(analyzeCode).toHaveBeenCalledWith('import os\nos.system(x)\n', 'bad.py'))
+    expect(await screen.findByText('✓ clean')).toBeInTheDocument()
+  })
+
+  it('a failed automatic post-fix re-analysis shows a real error (never silently swallowed) and marks the file pending', async () => {
+    fetchRepoFile.mockResolvedValue('import pickle\npickle.loads(x)\n')
+    generateFix.mockResolvedValue({
+      status: 'VERIFIED', fixed_code: 'import json\njson.loads(x)\n',
+      before: { security: 60, quality: 70, bug_probability: 0.4, findings: 1 },
+      after: { security: 100, quality: 95, bug_probability: 0.1, findings: 0 },
+      reasons: ['Replaced pickle.loads with json.loads'], changed_lines: 2,
+      verification: { syntax_valid: true, original_finding_resolved: true, new_critical_findings: 0, new_high_findings: 0 },
+    })
+    analyzeCode.mockRejectedValue(new Error('network blip'))
+    const onPendingChange = vi.fn()
+    renderExplorer({ repo: baseRepo(), onPendingChange })
+
+    fireEvent.click(screen.getAllByText('bad.py')[0])
+    await waitFor(() => expect(fetchRepoFile).toHaveBeenCalled())
+    fireEvent.click(screen.getByText('Dangerous call'))
+    fireEvent.click(await screen.findByRole('button', { name: /generate fix/i }))
+    await waitFor(() => expect(generateFix).toHaveBeenCalled())
+    fireEvent.click(await screen.findByRole('button', { name: /accept.*re-analyze/i }))
+
+    expect(await screen.findByText(/network blip/i)).toBeInTheDocument()
+    expect(screen.getByText(/re-analysis failed, findings\/scores below are still from before the fix/i)).toBeInTheDocument()
+    // marked pending (with the NEW fixed content) and never cleared, since the analyze call failed
+    expect(onPendingChange).toHaveBeenCalledWith('bad.py', 'import json\njson.loads(x)\n')
+    expect(onPendingChange).not.toHaveBeenCalledWith('bad.py', null)
+
+    // the explicit Re-analyze button is still there to force a retry
+    expect(screen.getByRole('button', { name: /re-analyze this file/i })).toBeInTheDocument()
+  })
+})

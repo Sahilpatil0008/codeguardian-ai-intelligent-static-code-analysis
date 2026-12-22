@@ -207,7 +207,7 @@ function flattenVisibleRows(tree, expanded, query, matches) {
  * `jumpToPath` (optional): when it changes to a non-null path, that file is
  * opened programmatically - lets the repo-level Code City (click a file
  * block) drive this component without lifting its whole selection state. */
-export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
+export function RepoExplorer({ repo, jumpToPath, onRepoUpdate, pendingFiles = {}, onPendingChange }) {
   const [selected, setSelected] = useState(null)
   const [content, setContent] = useState(null)
   const [copied, setCopied] = useState(false)
@@ -268,9 +268,13 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpToPath])
 
-  /** Real on-demand analysis for a file the scan skipped (cap, test-exclusion,
-   * resume boundary) or that errored - uses the same /api/analyze pipeline as
-   * the Analyze page, just never persisted back into the stored scan row. */
+  /** Real on-demand (re-)analysis: used both for a file the scan skipped
+   * (cap, test-exclusion, resume boundary) or that errored, AND as the
+   * explicit "Re-analyze this file" control for a file that's already been
+   * analyzed - uses the same /api/analyze pipeline as the Analyze page,
+   * just never persisted back into the stored scan row. Always clears this
+   * file's pending-reanalysis flag on success, regardless of which path
+   * (automatic post-fix, or this explicit button) set it. */
   const analyzeThisFile = async () => {
     if (!content || !selected) return
     setAnalyzing(true); setAnalyzeError(null)
@@ -292,6 +296,8 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
       setSelected((prev) => ({ ...prev, ...patch }))
       setLiveMeta((m) => ({ ...m, [selected.file]: patch }))
       onRepoUpdate?.(mergeFileIntoRepo(repo, selected.file, patch))
+      onPendingChange?.(selected.file, null)
+      setFileStale(false)
     } catch (e) {
       setAnalyzeError(normalizeError(e, 'Could not analyze this file.'))
     } finally {
@@ -302,13 +308,21 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
   /** Apply a verified repo-file patch: updates the viewed source and
    * re-analyzes it for real (never trusts the pre-patch findings list) -
    * applies to this viewer session only, never written back to GitHub.
-   * Marks the file STALE the moment content changes, cleared only once the
-   * fresh re-analysis actually returns - findings must never be shown next
-   * to source they no longer describe. */
+   * Marks the file STALE (and pending repo-wide) the moment content
+   * changes - cleared only once the fresh re-analysis actually succeeds, so
+   * findings are never shown next to source they no longer describe.
+   * Phase 12 fix: a failed re-analyze here used to be swallowed silently
+   * (the patched source was kept, but findings/scores and the "STALE"
+   * banner both just... stopped being mentioned, with no error, no retry,
+   * and no visible way to force one) - now it surfaces a real error, keeps
+   * the file flagged pending, and the explicit Re-analyze button (always
+   * visible, highlighted while pending) is the user's way to force it. */
   const applyRepoFix = async (fixedCode) => {
     setContent(fixedCode)
     setOpenFindingId(null)
     setFileStale(true)
+    setAnalyzeError(null)
+    onPendingChange?.(selected.file, fixedCode)
     try {
       const report = await analyzeCode(fixedCode, selected.file)
       const patch = {
@@ -325,9 +339,13 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
       setSelected((prev) => ({ ...prev, ...patch }))
       setLiveMeta((m) => ({ ...m, [selected.file]: patch }))
       onRepoUpdate?.(mergeFileIntoRepo(repo, selected.file, patch))
-    } catch { /* patched content is still shown even if the re-analyze call fails */
-    } finally {
+      onPendingChange?.(selected.file, null)
       setFileStale(false)
+    } catch (e) {
+      // Patched content is still shown, but findings/scores below are now
+      // stale relative to it - say so plainly and leave this file pending
+      // so both the per-file and repo-wide Re-analyze controls light up.
+      setAnalyzeError(normalizeError(e, 'Automatic re-analysis failed after applying this fix.'))
     }
   }
 
@@ -456,7 +474,16 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
             const isUnsupported = type === 'OTHER' || type === 'IGNORED'
             const status = statusOf(selected.file)
             const [statusColor, statusLabel] = STATUS_META[status] || STATUS_META.UNSUPPORTED
-            const canAnalyzeNow = content && (status === 'AVAILABLE' || status === 'ERROR') && isAnalyzableSource(selected.file)
+            // Phase 12: shown for ANY analyzable file with loaded content -
+            // including one that's already ANALYZED - so there is always an
+            // explicit, visible way to force a fresh pass, not just the
+            // first-time "scan skipped this file" case.
+            const canAnalyzeNow = content && (status === 'AVAILABLE' || status === 'ERROR' || status === 'ANALYZED') && isAnalyzableSource(selected.file)
+            const isPending = pendingFiles[selected.file] != null
+            const analyzeLabel = analyzing ? '⏳ Analyzing…'
+              : status === 'ERROR' ? '↻ Retry analysis'
+              : status === 'ANALYZED' ? '↻ Re-analyze this file'
+              : '▶ Analyze this file'
             return (
             <>
               <div className="rex-vhead">
@@ -479,8 +506,13 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
                 </span>
                 <span className="rex-vactions">
                   {canAnalyzeNow && (
-                    <button className="act-btn primary" onClick={analyzeThisFile} disabled={analyzing}>
-                      {analyzing ? '⏳ Analyzing…' : status === 'ERROR' ? '↻ Retry analysis' : '▶ Analyze this file'}
+                    <button
+                      className={`act-btn ${isPending || status !== 'ANALYZED' ? 'primary' : ''}`}
+                      onClick={analyzeThisFile}
+                      disabled={analyzing}
+                      title={isPending ? 'This file has an applied fix that still needs re-analysis' : undefined}
+                    >
+                      {analyzeLabel}{isPending && !analyzing ? ' ●' : ''}
                     </button>
                   )}
                   <button className="act-btn" onClick={copy} disabled={!content}>{copied ? '✓ Copied' : '⧉ Copy'}</button>
@@ -488,9 +520,16 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
                 </span>
               </div>
 
-              {analyzeError && <div className="err-banner" style={{ margin: '0 0 8px' }}>{analyzeError}</div>}
-              {fileStale && (
+              {analyzeError && (
+                <div className="err-banner" style={{ margin: '0 0 8px' }}>
+                  {analyzeError} {isPending && 'Click “Re-analyze this file” above to try again.'}
+                </div>
+              )}
+              {fileStale && !analyzeError && (
                 <div className="stale-note">⚠ STALE — re-analyzing the patched source, findings below are from before the fix…</div>
+              )}
+              {fileStale && analyzeError && (
+                <div className="stale-note">⚠ STALE — re-analysis failed, findings/scores below are still from BEFORE the fix just applied.</div>
               )}
 
               {content === null && !isAsset && !isLarge && !isUnsupported && (

@@ -29,6 +29,13 @@ export default function Repository() {
   const navigate = useNavigate()
   const [compareOpen, setCompareOpen] = useState(false)
   const [jumpToPath, setJumpToPath] = useState(null)
+  // path -> content, for every file whose in-viewer fix hasn't been folded
+  // back into `repoReport` yet - see RepositoryDetail.jsx for the full note.
+  const [pendingFiles, setPendingFiles] = useState({})
+  const onPendingChange = (path, content) => setPendingFiles((m) => {
+    if (content == null) { const { [path]: _drop, ...rest } = m; return rest }
+    return { ...m, [path]: content }
+  })
 
   if (!repoReport || repoLoading || scanError) {
     return (
@@ -107,14 +114,25 @@ export default function Repository() {
                 View as saved scan
               </Button>
             )}
-            <Button variant="secondary" size="sm" onClick={() => setRepoReport(null)}>
+            <Button variant="secondary" size="sm" onClick={() => { setRepoReport(null); setPendingFiles({}) }}>
               New scan
             </Button>
           </div>
         }
       />
 
-      <RepositoryHeader repo={repoReport} onResume={runRepoScan} resuming={repoLoading} onRetried={setRepoReport} />
+      <RepositoryHeader
+        repo={repoReport}
+        onResume={runRepoScan}
+        resuming={repoLoading}
+        onRetried={setRepoReport}
+        pendingFiles={pendingFiles}
+        onReanalyzed={(succeededPaths) => setPendingFiles((m) => {
+          const next = { ...m }
+          for (const p of succeededPaths) delete next[p]
+          return next
+        })}
+      />
 
       <QualityGateBanner gate={gate} />
 
@@ -133,7 +151,13 @@ export default function Repository() {
 
       <SecurityExtras secrets={repoReport.secrets} dependencies={repoReport.dependencies} />
 
-      <RepoExplorer repo={repoReport} jumpToPath={jumpToPath} onRepoUpdate={setRepoReport} />
+      <RepoExplorer
+        repo={repoReport}
+        jumpToPath={jumpToPath}
+        onRepoUpdate={setRepoReport}
+        pendingFiles={pendingFiles}
+        onPendingChange={onPendingChange}
+      />
 
       <CompareDialog open={compareOpen} onClose={() => setCompareOpen(false)} repo={repoReport} />
     </div>
