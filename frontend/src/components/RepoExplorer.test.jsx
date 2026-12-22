@@ -1,6 +1,6 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { RepoExplorer } from './RepoExplorer.jsx'
 import { ShellProvider } from '../shell/ShellContext.jsx'
 
@@ -113,6 +113,14 @@ describe('RepoExplorer - Generate Fix is real, not a disabled placeholder', () =
     const genBtn = await screen.findByRole('button', { name: /generate fix/i })
     expect(genBtn).toBeEnabled()
   })
+
+  it('shows a colored severity dot next to the finding, consistent with the Issues page (Phase 13)', async () => {
+    fetchRepoFile.mockResolvedValue('import pickle\npickle.loads(x)\n')
+    renderExplorer({ repo: baseRepo() })
+    fireEvent.click(screen.getAllByText('bad.py')[0])
+    await waitFor(() => expect(screen.getByText('Dangerous call')).toBeInTheDocument())
+    expect(screen.getByLabelText('High')).toBeInTheDocument()
+  })
 })
 
 describe('RepoExplorer - virtualized file tree (large repos)', () => {
@@ -220,5 +228,32 @@ describe('RepoExplorer - explicit Re-analyze (Phase 12)', () => {
 
     // the explicit Re-analyze button is still there to force a retry
     expect(screen.getByRole('button', { name: /re-analyze this file/i })).toBeInTheDocument()
+  })
+})
+
+describe('RepoExplorer - Explain works without fetched file content (Phase 13)', () => {
+  it('shows the Explain button and real explanation text for a file whose content was never fetched (beyond the storage cap)', async () => {
+    const repo = baseRepo({
+      file_status: {
+        'app.py': { status: 'AVAILABLE', reason: 'source', content_available: true },
+        'bad.py': { status: 'ANALYZED', reason: 'source', content_available: false },
+      },
+    })
+    renderExplorer({ repo })
+
+    fireEvent.click(screen.getAllByText('bad.py')[0])
+    await waitFor(() => expect(screen.getByText('Dangerous call')).toBeInTheDocument())
+    expect(fetchRepoFile).not.toHaveBeenCalled()   // content genuinely never fetched
+
+    fireEvent.click(screen.getByText('Dangerous call'))
+    const explainBtn = await screen.findByRole('button', { name: /explain/i })
+    expect(explainBtn).toBeInTheDocument()
+    // Generate Fix needs source - correctly absent, with an honest note instead
+    expect(screen.queryByRole('button', { name: /generate fix/i })).not.toBeInTheDocument()
+    expect(screen.getByText(/source not loaded for this file/i)).toBeInTheDocument()
+
+    fireEvent.click(explainBtn)
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/dangerous call/i)).toBeInTheDocument()
   })
 })

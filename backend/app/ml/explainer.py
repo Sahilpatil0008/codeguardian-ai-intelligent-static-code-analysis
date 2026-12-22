@@ -296,6 +296,20 @@ CATALOG: dict[str, dict] = {
         "refs": ["CWE-20: Improper Input Validation"],
         "fix_summary": "Check the argument's sign before calling math.sqrt()/math.log(), or catch ValueError around the call.",
     },
+    "CG-C110": {
+        "what": "`{name}` is referenced here but is never assigned, imported, or passed as a parameter anywhere this function or module can see it.",
+        "why": "This is not a \"might fail\" risk - running this line raises `NameError: name '{name}' is not defined` the first time this code path executes, every time.",
+        "fix_code": "# Look for a name already in scope that was probably meant here\n# (a parameter, an earlier assignment, an import) - a typo'd\n# singular/plural or near-identical spelling is the most common cause.",
+        "refs": ["CWE-457: Use of Uninitialized Variable"],
+        "fix_summary": (
+            "Define '{name}' before this line, or fix the typo against a name already in scope. "
+            "CodeGuardian auto-fixes this only when exactly one safe candidate exists nearby - a "
+            "near-identical spelling, or a singular/plural variant (e.g. row/rows) within edit "
+            "distance 1-2 of '{name}', with no other equally-close name to confuse it with. When no "
+            "single candidate is that confident, it leaves this for manual review rather than "
+            "guessing which name you actually meant."
+        ),
+    },
     "CG-Q304": {
         "what": "This import is never referenced anywhere else in the file.",
         "why": "Unused imports add noise, slow down readers trying to understand real dependencies, and can mask a typo (importing the wrong name and never noticing).",
@@ -328,10 +342,12 @@ def explain_finding(finding: Finding, code: str = "") -> dict:
     _m = _re.search(r"([A-Za-z_][\w.]*)\s*\(", finding.snippet or "")
     fn = _m.group(1).split(".")[-1] if _m else "this call"
     snippet_clean = finding.snippet.strip().splitlines()[0] if finding.snippet.strip() else ""
+    _name_m = _re.search(r"Undefined variable '(\w+)'", finding.title or "")
+    undef_name = _name_m.group(1) if _name_m else "this name"
 
     def _fill(text: str) -> str:
-        if "{fn}" in text or "{snippet_clean}" in text:
-            return text.format(fn=fn, snippet_clean=snippet_clean)
+        if "{fn}" in text or "{snippet_clean}" in text or "{name}" in text:
+            return text.format(fn=fn, snippet_clean=snippet_clean, name=undef_name)
         return text
 
     what = _fill(entry["what"])

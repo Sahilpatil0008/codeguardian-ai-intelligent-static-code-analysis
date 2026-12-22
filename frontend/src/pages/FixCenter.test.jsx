@@ -52,6 +52,13 @@ describe('FixCenter', () => {
     expect(screen.getAllByText('No fix available').length).toBeGreaterThan(0)
   })
 
+  it('shows a colored severity dot next to every finding row (Phase 13)', async () => {
+    setup()
+    const table = await screen.findByRole('table')
+    await waitFor(() => expect(within(table).getByLabelText('Critical')).toBeInTheDocument())
+    expect(within(table).getByLabelText('Low')).toBeInTheDocument()
+  })
+
   it('shows Generate Fix for a candidate and calls the real pipeline, not a stub', async () => {
     generateFixMock.mockResolvedValue({ status: 'VERIFIED', before: {}, after: {}, reasons: [], changed_lines: 1 })
     setup()

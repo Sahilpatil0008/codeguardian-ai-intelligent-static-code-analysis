@@ -90,6 +90,12 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
         // showing stale per-file rows next to fresh totals.
         const reloaded = await fetchRepository(repo.stored_id)
         onRetried?.(reloaded.scan)
+        // The reload above is now the one source of truth for every file,
+        // including any this session had locally fixed-but-not-yet-folded-
+        // in (Phase 12's pendingFiles) - keeping those marked pending would
+        // let a later "Re-analyze" overwrite Fix All's own result with
+        // stale, pre-Fix-All content.
+        if (pendingPaths.length) onReanalyzed?.(pendingPaths)
       }
     } catch (e) {
       setFixAllError(normalizeError(e, 'Repo-wide fix failed.'))

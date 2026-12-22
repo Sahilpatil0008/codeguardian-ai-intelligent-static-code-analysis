@@ -445,6 +445,17 @@ def _fix_undefined_variable(lines, line, snippet, rule_id):
     defined |= set(_re.findall(r"import\s+(\w+)", file_text))
     defined |= set(_re.findall(r"for\s+(\w+)\s+in", file_text))
     defined |= set(_re.findall(r"(\w+)\s*=\s*open\(", file_text))
+    # Phase 13: function PARAMETERS were never added to `defined` at all -
+    # so a parameter named e.g. `rows` could never be offered as a
+    # candidate for a typo'd `row` inside that same function, even though
+    # it is a perfect, high-confidence singular/plural near-miss (edit
+    # distance 1) sitting right there in the signature. Best-effort, not a
+    # full parser (same spirit as the rest of this function): stops at the
+    # first literal ')', so a default value containing its own parens
+    # (rare) can truncate the param list early - the common case (name,
+    # name: Type, name=default, *args, **kwargs) is captured correctly.
+    for params in _re.findall(r"def\s+\w+\s*\(([^)]*)\)", file_text):
+        defined |= set(_re.findall(r"(?:^|,)\s*\*{0,2}(\w+)", params))
     # candidates: identifiers used on the target line that are NOT defined
     used = _re.findall(r"\b([A-Za-z_]\w*)\b", target)
     keywords = {"print", "def", "return", "if", "else", "elif", "while", "for", "in",

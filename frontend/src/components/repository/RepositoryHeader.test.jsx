@@ -132,6 +132,31 @@ describe('RepositoryHeader - repo-wide Auto-Fix All (Phase 10 item 4)', () => {
     await waitFor(() => expect(onRetried).toHaveBeenCalledWith(reloadedScan))
   })
 
+  it('clears any pending in-viewer-fix files after a successful reload (Phase 13) - they would otherwise go stale', async () => {
+    repositoryFixAll.mockResolvedValue({
+      files_considered: 2, files_changed: 1, total_fixed: 1,
+      total_findings_before: 3, total_findings_after: 2,
+      per_file: [{ file: 'a.py', fixed: 1, skipped: 0, before_findings: 3, after_findings: 2 }],
+      repository_totals: { findings: { total: 2 } },
+      bundle_b64: 'AAAA', bundle_filename: 'codeguardian-fixes-repo-1.zip',
+      disclaimer: 'Never written back to any real repository — only this stored scan\'s content changes.',
+    })
+    fetchRepository.mockResolvedValue({ id: 1, scan: repo() })
+    const onReanalyzed = vi.fn()
+
+    render(
+      <RepositoryHeader
+        repo={repo({ stored_id: 1 })}
+        pendingFiles={{ 'b.py': 'content that predates fix all' }}
+        onReanalyzed={onReanalyzed}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /fix all \(repo-wide\)/i }))
+
+    await waitFor(() => expect(fetchRepository).toHaveBeenCalledWith(1))
+    await waitFor(() => expect(onReanalyzed).toHaveBeenCalledWith(['b.py']))
+  })
+
   it('shows "nothing to download" and does NOT re-fetch when no file changed', async () => {
     repositoryFixAll.mockResolvedValue({
       files_considered: 1, files_changed: 0, total_fixed: 0,

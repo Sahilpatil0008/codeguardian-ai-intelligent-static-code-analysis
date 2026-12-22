@@ -49,6 +49,30 @@ def test_no_placeholder_leaks_for_every_registered_rule():
                 text = exp[key]
                 assert "{fn}" not in text, f"{rule_id}/{key} leaked a {{fn}} placeholder: {text!r}"
                 assert "{snippet_clean}" not in text, f"{rule_id}/{key} leaked {{snippet_clean}}: {text!r}"
+                assert "{name}" not in text, f"{rule_id}/{key} leaked a {{name}} placeholder: {text!r}"
+
+
+def test_cg_c110_explanation_is_specific_not_generic_boilerplate():
+    """Phase 13: CG-C110 (undefined variable) used to fall through to the
+    GENERIC catalog entry ("This pattern historically correlates with
+    defects in similar code." / "Review and simplify the construct.") -
+    true but useless for a crash bug with a specific, well-understood
+    cause. It now names the actual undefined variable (extracted from the
+    finding's own title) and states plainly the exact condition under
+    which CodeGuardian can auto-fix it, so clicking Explain communicates
+    why no fix was offered without a separate Generate Fix attempt."""
+    finding = Finding(
+        rule_id="CG-C110", type="correctness",
+        title="Undefined variable 'row' — NameError when this code runs",
+        severity="high", line=8, end_line=8,
+        snippet="    return row[0]", cwe="", confidence=0.85,
+    )
+    exp = explain_finding(finding)
+    assert "row" in exp["explanation"]
+    assert "historically correlates" not in exp["explanation"]   # not the generic filler
+    assert "NameError" in exp["why"]
+    assert "auto-fixes this only when" in exp["fix_summary"]
+    assert "row" in exp["fix_summary"]
 
 
 def test_generic_fallback_has_no_placeholders():

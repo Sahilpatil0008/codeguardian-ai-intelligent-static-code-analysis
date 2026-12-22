@@ -10,6 +10,7 @@ import { Badge } from '../components/ui/Badge.jsx'
 import { Button } from '../components/ui/Button.jsx'
 import { EmptyState } from '../components/ui/EmptyState.jsx'
 import { Table, THead, TRow, TH, TD } from '../components/ui/Table.jsx'
+import { SeverityDot } from '../components/ui/SeverityDot.jsx'
 import { flattenRepoFindings } from '../lib/repoAggregate.js'
 import { deriveFixStatus, findingKey, STATUS_META } from '../lib/fixStatus.js'
 
@@ -140,7 +141,11 @@ export default function FixCenter() {
                   <TD className="max-w-sm truncate">{f.title}</TD>
                   {isRepoMode && <TD className="font-mono text-xs">{f.file}</TD>}
                   <TD className="tabular-nums">{f.line}</TD>
-                  <TD className="capitalize">{f.severity}</TD>
+                  <TD className="capitalize">
+                    <span className="inline-flex items-center gap-1.5">
+                      <SeverityDot severity={f.severity} />{f.severity}
+                    </span>
+                  </TD>
                   <TD>
                     {isRepoMode ? (
                       <Button size="sm" variant="secondary" onClick={() => navigate('/repository')}>

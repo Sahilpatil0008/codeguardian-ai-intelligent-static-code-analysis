@@ -3,6 +3,7 @@ import { fetchRepoFile, analyzeCode, normalizeError } from '../api.js'
 import Editor from './Editor.jsx'
 import FixPanel from './FixPanel.jsx'
 import { Drawer } from './ui/Drawer.jsx'
+import { SeverityDot } from './ui/SeverityDot.jsx'
 import { IssueDetailPane } from './issues/IssueDetailPane.jsx'
 import { windowedRange } from '../lib/virtualizeList.js'
 import { mergeFileIntoRepo } from '../lib/repoAggregate.js'
@@ -581,14 +582,29 @@ export function RepoExplorer({ repo, jumpToPath, onRepoUpdate, pendingFiles = {}
                           setOpenFindingId(isOpen ? null : fid)
                           setJumpLine({ line: f.line, ts: Date.now() })
                         }}>
+                          <SeverityDot severity={f.severity} className="mr-1" />
                           <span className={`sev-tag sev-${f.severity}`}>{f.severity}</span>
                           <span className="rex-ftitle">{f.title}</span>
                           <span className="rex-fmeta">L{f.line} · {f.cwe || f.rule_id}</span>
                         </div>
-                        {isOpen && content && (
+                        {isOpen && (
                           <div className="rex-finding-detail">
+                            {/* Phase 13: Explain only needs the finding's OWN explanation/
+                                why/fix_summary fields (already present on `f` from the
+                                stored scan or a live analyze - never a separate fetch),
+                                not the file's source - it must not be hidden just because
+                                this file's content wasn't fetched/stored (a file beyond the
+                                content-storage cap, or still loading). Generating a fix
+                                genuinely needs the source, so FixPanel alone stays
+                                content-gated. */}
                             <button className="act-btn" onClick={(e) => { e.stopPropagation(); setDetail({ issue: f, tab: 'why' }) }}>ⓘ Explain</button>
-                            <FixPanel finding={f} code={content} filename={selected.file} onApply={applyRepoFix} onAttempt={() => {}} onRevert={applyRepoFix} />
+                            {content ? (
+                              <FixPanel finding={f} code={content} filename={selected.file} onApply={applyRepoFix} onAttempt={() => {}} onRevert={applyRepoFix} />
+                            ) : (
+                              <div className="rex-note" style={{ padding: '8px 0 0' }}>
+                                Source not loaded for this file - fix generation needs it. Explain still works from the finding's own data.
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

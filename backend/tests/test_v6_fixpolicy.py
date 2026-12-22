@@ -24,6 +24,42 @@ def test_H_valid_autofix_undefined_variable():
     assert res["verification"]["original_finding_resolved"] is True
     assert res["verification"]["recommendation"] == "Apply verified fix"
 
+# H2. Phase 13: singular/plural near-miss against a function PARAMETER (not
+# just a top-level assignment) - `_fix_undefined_variable`'s `defined` set
+# used to be built from assignments/def/class/import/for/open() only, never
+# from a function's own parameter list, so a parameter named `rows` could
+# never be offered as a substitution candidate for an undefined `row`
+# inside that same function, even though it's a perfect, high-confidence
+# edit-distance-1 match sitting right there in the signature.
+def test_H2_valid_autofix_undefined_variable_against_a_function_parameter():
+    code = (
+        "def first_name(rows):\n"
+        "    if not rows:\n"
+        "        return None\n"
+        '    return row[0]["name"]\n'
+    )
+    r = analyze(code)
+    f = next(x for x in r["findings"] if x["rule_id"] == "CG-C110")
+    res = fix(code, "CG-C110", f["line"])
+    assert res["status"] == "VERIFIED"
+    assert res["confidence"] == "HIGH"
+    assert "return rows[0]" in res["fixed_code"]
+    assert "row[0]" not in res["fixed_code"].replace("rows[0]", "")
+    assert res["verification"]["original_finding_resolved"] is True
+
+# H3. the reverse direction (plural reference, singular parameter defined)
+# works too, via the existing substring-containment path ('row' in 'rows').
+def test_H3_valid_autofix_undefined_variable_plural_reference_singular_param():
+    code = (
+        "def total_of(row):\n"
+        "    return rows\n"
+    )
+    r = analyze(code)
+    f = next(x for x in r["findings"] if x["rule_id"] == "CG-C110")
+    res = fix(code, "CG-C110", f["line"])
+    assert res["status"] == "VERIFIED"
+    assert "return row" in res["fixed_code"]
+
 # I. invalid auto-fix -> NEEDS_REVIEW (no deterministic repair possible)
 def test_I_needs_review_when_no_repair():
     code = "def f():\n    return 1\n    return 2\n"   # unreachable: no autofix

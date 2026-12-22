@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import FixPanel from './FixPanel.jsx'
+import { SeverityDot } from './ui/SeverityDot.jsx'
 
 const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3 }
 
@@ -50,6 +51,7 @@ export default function Findings({ findings, onJump, onExplain, code, filename, 
           )}
           <div className={`finding ${open ? 'open' : ''}`}>
             <div className="finding-row" onClick={() => { setOpenId(open ? null : id); onJump(f) }}>
+              <SeverityDot severity={f.severity} className="mr-1.5" />
               <span className={`sev-tag sev-${f.severity}`}>{f.severity}</span>
               <div style={{ minWidth: 0 }}>
                 <div className="finding-title">{f.title}</div>

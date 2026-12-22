@@ -587,7 +587,19 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=10,
                                          "error": str(e)})
                 continue
 
-            before_findings = result["before"]["findings"]
+            # Phase 13: use the STORED scan's own baseline count, not
+            # `result["before"]["findings"]` (a fresh re-scan of this file's
+            # current on-disk content, which can legitimately disagree with
+            # the baseline - e.g. secret redaction changes a `***_SECRET =
+            # "<value>"` line's content between original-scan-time and now,
+            # so a live re-scan can see a different finding count for the
+            # exact same line than what the stored dashboard total reflects).
+            # Reporting that mismatched number here made the modal claim a
+            # drop (e.g. "6 -> 5") the dashboard's real total never shows,
+            # since the thing "fixed" was never part of the stored baseline
+            # to begin with - this guarantees the modal's totals always
+            # reconcile with what the dashboard shows before/after.
+            before_findings = existing_entries[path]["counts"]["total"]
             fixed_code = result.get("fixed_code")
             if result["fixed"] and fixed_code and fixed_code != original:
                 touched_count += 1
