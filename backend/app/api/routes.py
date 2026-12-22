@@ -571,6 +571,7 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=10,
 
     per_file_results = []
     updated_entries = dict(existing_entries)
+    fixed_contents: dict[str, str] = {}
     zip_buf = io.BytesIO()
     touched_count = 0
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -632,6 +633,7 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=10,
                     "cached": False,
                 }
                 after_findings = c["total"]
+                fixed_contents[path] = fixed_code
                 diff_text = "".join(difflib.unified_diff(
                     original.splitlines(keepends=True), fixed_code.splitlines(keepends=True),
                     fromfile=f"a/{path}", tofile=f"b/{path}"))
@@ -658,6 +660,15 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=10,
         "risk_level": aggregates["risk_level"],
     }
     storage.update_repository_summary(repo_id, scan)
+    if fixed_contents:
+        # The disclaimer below promises "only this stored scan's content
+        # changes" - that was never actually true until this call existed:
+        # only the summary/counts were persisted, so the real file content
+        # stayed at its pre-fix text forever. Confirmed live as a real bug,
+        # not a hypothetical: running Fix All twice in a row reported the
+        # identical "N fixes applied" both times, because the second run
+        # was still patching the SAME original, never-actually-saved text.
+        storage.update_repository_files(repo_id, fixed_contents)
 
     total_fixed = sum(r["fixed"] for r in per_file_results)
     total_before = sum(r["before_findings"] for r in per_file_results)

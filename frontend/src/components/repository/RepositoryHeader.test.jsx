@@ -218,22 +218,27 @@ describe('RepositoryHeader - Re-analyze repository (Phase 12)', () => {
     expect(btn).toBeEnabled()
   })
 
-  it('with nothing pending, clicking it force-reanalyzes every file in the repo from stored content, never GitHub', async () => {
-    fetchRepoFile.mockResolvedValue('import json\n')
-    analyzeCode.mockResolvedValue({
-      language: 'python',
-      summary: { risk_level: 'LOW', security_score: 100, bug_probability: 0.1, grade: 'A', counts: { total: 0, critical: 0, high: 0, medium: 0, low: 0 } },
-      quality: { score: 95 }, findings: [], hotspots: [],
-    })
+  it('with nothing pending, clicking it re-syncs from the latest STORED scan summary - never stale file content (Phase 13c regression)', async () => {
+    // Real bug this guards against: an earlier version of this fallback
+    // re-fetched each file's content via fetchRepoFile and re-analyzed it -
+    // but repository_fix_all()/retry never persist patched content back to
+    // files_json (only the summary/counts), so that re-fetch always
+    // returned the file's OLD pre-fix text and silently REVERTED whatever
+    // Fix All had just improved (confirmed live: security findings 4 -> 3
+    // after Fix All, back to 4 after clicking this button). The safe
+    // fallback must re-fetch the REPOSITORY'S summary, never a per-file
+    // re-analysis, so it can never regress a result Fix All already fixed.
+    const reloadedScan = { ...repoWithFiles(), findings: { total: 0 } }
+    fetchRepository.mockResolvedValue({ id: 1, scan: reloadedScan })
     const onRetried = vi.fn()
     render(<RepositoryHeader repo={repoWithFiles()} onRetried={onRetried} />)
 
     fireEvent.click(screen.getByRole('button', { name: /^re-analyze repository$/i }))
 
-    await waitFor(() => expect(fetchRepoFile).toHaveBeenCalledWith(1, 'a.py'))
-    await waitFor(() => expect(analyzeCode).toHaveBeenCalledWith('import json\n', 'a.py'))
-    await waitFor(() => expect(onRetried).toHaveBeenCalledTimes(1))
-    expect(onRetried.mock.calls[0][0].findings.total).toBe(0)
+    await waitFor(() => expect(fetchRepository).toHaveBeenCalledWith(1))
+    await waitFor(() => expect(onRetried).toHaveBeenCalledWith({ ...reloadedScan, stored_id: 1 }))
+    expect(fetchRepoFile).not.toHaveBeenCalled()
+    expect(analyzeCode).not.toHaveBeenCalled()
   })
 
   it('is enabled and shows a count when files are pending, and does not show the stale banner otherwise', () => {

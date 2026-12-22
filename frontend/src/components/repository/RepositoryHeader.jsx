@@ -4,7 +4,7 @@ import { Card, CardBody } from '../ui/Card.jsx'
 import { Badge } from '../ui/Badge.jsx'
 import { Button } from '../ui/Button.jsx'
 import { Dialog } from '../ui/Dialog.jsx'
-import { exportSarif, retryFailedFiles, repositoryFixAll, fetchRepository, fetchRepoFile, cancelRepositoryScan, analyzeCode, normalizeError } from '../../api.js'
+import { exportSarif, retryFailedFiles, repositoryFixAll, fetchRepository, cancelRepositoryScan, analyzeCode, normalizeError } from '../../api.js'
 import { downloadBlob, downloadBase64 } from '../../lib/download.js'
 import { flattenRepoFindings, mergeManyFilesIntoRepo } from '../../lib/repoAggregate.js'
 
@@ -42,33 +42,43 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
    * updates for those.
    *
    * Phase 13c: a real user reported this button as "not working" after
-   * Fix All - hovering it showed "No in-viewer fixes are pending
-   * re-analysis" and it was genuinely disabled, since Fix All's own
-   * reload already reconciles everything it touched and clears
-   * `pendingFiles`. That is technically correct but was not what the
-   * button actually needs to do for someone who just wants a plain, always
-   * -available "force a fresh re-check of this repo" action - a legitimate
-   * ask on its own, and a real safety net against ANY other way a file's
-   * stored baseline could end up stale (Phase 13b traced one such case to
-   * an unreproduced historical quirk, not something to assume can never
-   * happen again). So: when nothing is specifically pending, the button
-   * stays enabled and instead re-analyzes EVERY file currently in `repo`
-   * from its already-fetched/stored content (never a fresh GitHub clone) -
-   * a real, full, on-demand recheck, not a no-op.
+   * Fix All - disabled, tooltip "No in-viewer fixes are pending re-
+   * analysis". Made it stay enabled with nothing pending too - BUT the
+   * first attempt at that (re-fetching every file's STORED content via
+   * fetchRepoFile and re-analyzing it) was a real regression, caught by
+   * re-testing live rather than trusting the earlier fix: `fetchRepoFile`
+   * reads `files_json`, which `repository_fix_all()`/`retry_failed_files()`
+   * never update (only the summary/counts are persisted - see
+   * storage.update_repository_summary's own docstring) - so re-fetching
+   * "stored content" for a file Fix All had just fixed returned the OLD,
+   * PRE-fix text, and re-analyzing that silently REVERTED Fix All's own
+   * improvement (confirmed live: security findings 4 -> 3 after Fix All,
+   * then back to 4 after clicking this button). Re-analyzing stale content
+   * the backend can't currently provide fresh is not something this
+   * button can safely do - so "nothing pending" now just re-fetches the
+   * CURRENT stored scan summary (the same authoritative source Fix All's
+   * own reload reads) and re-syncs the dashboard to it: zero risk of
+   * reverting anything, still a real "pull the latest state" action.
    */
   const runRepoReanalyze = async () => {
-    if (reanalyzing) return
-    const isFullPass = pendingPaths.length === 0
-    const targets = isFullPass ? (repo.files || []).map((f) => f.file) : pendingPaths
-    if (!targets.length) return
+    if (reanalyzing || !repo.stored_id) return
     setReanalyzing(true); setReanalyzeError(null)
+    if (!pendingPaths.length) {
+      try {
+        const reloaded = await fetchRepository(repo.stored_id)
+        onRetried?.({ ...reloaded.scan, stored_id: reloaded.id })
+      } catch (e) {
+        setReanalyzeError(normalizeError(e, 'Could not refresh this repository.'))
+      }
+      setReanalyzing(false)
+      return
+    }
     const patches = {}
     const succeeded = []
     const failed = []
-    for (const path of targets) {
+    for (const path of pendingPaths) {
       try {
-        const content = isFullPass ? await fetchRepoFile(repo.stored_id, path) : pendingFiles[path]
-        const report = await analyzeCode(content, path)
+        const report = await analyzeCode(pendingFiles[path], path)
         patches[path] = {
           status: 'ANALYZED',
           language: report.language,
@@ -87,11 +97,9 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
       }
     }
     if (Object.keys(patches).length) onRetried?.(mergeManyFilesIntoRepo(repo, patches))
-    if (!isFullPass) onReanalyzed?.(succeeded)
+    onReanalyzed?.(succeeded)
     setReanalyzeError(failed.length
-      ? isFullPass
-        ? `${failed.length} of ${targets.length} file(s) could not be re-analyzed (content unavailable or a transient error) - the rest were updated.`
-        : `${failed.length} of ${pendingPaths.length} file(s) failed to re-analyze - still marked pending, safe to retry.`
+      ? `${failed.length} of ${pendingPaths.length} file(s) failed to re-analyze - still marked pending, safe to retry.`
       : null)
     setReanalyzing(false)
   }
@@ -222,7 +230,7 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried, pendingF
               disabled={reanalyzing || repo.stored_id == null}
               title={pendingPaths.length
                 ? `${pendingPaths.length} file(s) have an applied fix not yet reflected in these totals`
-                : 'Force a fresh re-analysis of every file in this repo, from its stored content (no GitHub re-download)'}
+                : 'Refresh this dashboard from the latest stored scan state'}
             >
               <RefreshCw className="size-4" /> Re-analyze repository{pendingPaths.length ? ` (${pendingPaths.length})` : ''}
             </Button>

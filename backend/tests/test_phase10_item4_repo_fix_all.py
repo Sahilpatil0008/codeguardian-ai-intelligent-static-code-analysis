@@ -267,6 +267,41 @@ def test_repo_fix_all_touched_file_shows_the_true_delta_even_against_a_stale_bas
     assert reloaded_a["counts"]["total"] == 0
 
 
+def test_repo_fix_all_persists_patched_content_and_is_idempotent(monkeypatch):
+    """Phase 13c: Fix All's own disclaimer says "only this stored scan's
+    content changes" - that was never actually true. Only the summary/
+    counts were persisted (storage.update_repository_summary never touches
+    files_json), so the REAL stored file content stayed at its pre-fix text
+    forever. Confirmed live as a real bug, not a hypothetical: running Fix
+    All twice in a row on the same real repo reported the IDENTICAL "2
+    fixes applied" both times, because the second run was still patching
+    the never-actually-saved original text. Now files_json is updated too,
+    so (a) the stored content genuinely contains the fix afterward and (b)
+    a second run finds nothing left to do."""
+    files = {"a.py": _sql_file("a")}   # CG-S104 (string-interpolated SQL) - deterministically fixable
+    scan = _scan_with_files(monkeypatch, files, owner="repofixall6", repo="demo6")
+    repo_id = scan["stored_id"]
+
+    from app import storage
+    before = storage.get_repository(repo_id)
+    assert '" + user_input' in before["files"]["a.py"]
+
+    r1 = client.post(f"/api/repository/{repo_id}/fix-all")
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["files_changed"] == 1
+
+    after = storage.get_repository(repo_id)
+    assert '" + user_input' not in after["files"]["a.py"]   # the REAL stored content is now patched
+
+    # Idempotent: a second run on the (now genuinely fixed) content finds nothing left to fix.
+    r2 = client.post(f"/api/repository/{repo_id}/fix-all")
+    assert r2.status_code == 200
+    body2 = r2.json()
+    assert body2["files_changed"] == 0
+    assert body2["total_fixed"] == 0
+
+
 def test_repo_fix_all_skips_unsupported_languages_and_error_files(monkeypatch):
     files = {
         "a.py": "import os\n\ndef f():\n    return 1\n",  # fixable

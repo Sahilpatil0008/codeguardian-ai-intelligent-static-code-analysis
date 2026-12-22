@@ -256,3 +256,29 @@ def update_repository_summary(repo_id: int, scan: dict) -> bool:
         cur = c.execute("UPDATE repositories SET summary_json=? WHERE id=?",
                         (json.dumps(scan_no_files), repo_id))
         return cur.rowcount > 0
+
+
+def update_repository_files(repo_id: int, file_updates: dict[str, str]) -> bool:
+    """Merges NEW content for specific paths into a stored scan's
+    files_json - unlike a retry (which only re-analyzes content that never
+    changed), repo-wide Auto-Fix All genuinely patches file content, and its
+    own disclaimer ("only this stored scan's content changes") is a real
+    promise: without this, a second Fix All run (or the file viewer, or
+    anything else reading stored content) would silently see the ORIGINAL,
+    pre-fix text forever, since only the summary/counts were ever updated.
+    Same redaction + size cap as the original `record_repository` write, so
+    a patched file is never stored less safely than a freshly-scanned one.
+    Returns False if the row no longer exists."""
+    init()
+    with _DB_LOCK, _conn() as c:
+        row = c.execute("SELECT files_json FROM repositories WHERE id=?", (repo_id,)).fetchone()
+        if row is None:
+            return False
+        files = json.loads(row["files_json"] or "{}")
+        for path, content in file_updates.items():
+            clipped = content[:MAX_CONTENT_PER_FILE]
+            red, _ = redact_secrets(clipped)
+            files[path] = red
+        cur = c.execute("UPDATE repositories SET files_json=? WHERE id=?",
+                        (json.dumps(files), repo_id))
+        return cur.rowcount > 0
