@@ -175,6 +175,7 @@ def analyze_undefined_names(result: ParseResult) -> list[Finding]:
             left = n.child_by_field_name("left")
             for nm in _target_names(left, source):
                 module_defs.add(nm)
+                module_def_lines.setdefault(nm, n.start_point[0] + 1)
         elif t == "import_statement":
             for clause in n.children:
                 if clause.type == "dotted_name" and clause.children:
@@ -201,6 +202,7 @@ def analyze_undefined_names(result: ParseResult) -> list[Finding]:
             if alt is not None:
                 for nm in _target_names(alt, source):
                     module_defs.add(nm)
+                    module_def_lines.setdefault(nm, n.start_point[0] + 1)
         elif t in {"global_statement", "nonlocal_statement"}:
             for c in n.children:
                 if c.type == "identifier":
