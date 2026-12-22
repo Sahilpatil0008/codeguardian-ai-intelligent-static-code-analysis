@@ -587,22 +587,33 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=10,
                                          "error": str(e)})
                 continue
 
-            # Phase 13: use the STORED scan's own baseline count, not
-            # `result["before"]["findings"]` (a fresh re-scan of this file's
-            # current on-disk content, which can legitimately disagree with
-            # the baseline - e.g. secret redaction changes a `***_SECRET =
-            # "<value>"` line's content between original-scan-time and now,
-            # so a live re-scan can see a different finding count for the
-            # exact same line than what the stored dashboard total reflects).
-            # Reporting that mismatched number here made the modal claim a
-            # drop (e.g. "6 -> 5") the dashboard's real total never shows,
-            # since the thing "fixed" was never part of the stored baseline
-            # to begin with - this guarantees the modal's totals always
-            # reconcile with what the dashboard shows before/after.
+            # Phase 13: for a file Fix All does NOT touch, use the STORED
+            # scan's own baseline count, not a fresh re-scan - a stored
+            # baseline can legitimately disagree with a live re-scan of the
+            # same content (e.g. secret redaction changes a line's content
+            # after the original scan ran), and reporting that mismatched
+            # number here made the modal claim a drop the dashboard's real
+            # total never showed for a file nothing was even attempted on.
             before_findings = existing_entries[path]["counts"]["total"]
             fixed_code = result.get("fixed_code")
             if result["fixed"] and fixed_code and fixed_code != original:
                 touched_count += 1
+                # Phase 13b: for a file Fix All DOES touch, "before" must be
+                # a FRESH re-analysis of the ORIGINAL (pre-fix) content, not
+                # the stored baseline - comparing a stale baseline against a
+                # fresh post-fix count produced a real, observed self-
+                # contradiction: "Fixed: 1, Before: 3, After: 3" (identical),
+                # because the specific finding a fix resolved (CG-S103 in
+                # one real repo) happened to be exactly the one the stored
+                # baseline was already missing, so the buggy baseline (3)
+                # coincidentally equalled the CORRECT post-fix count (3) -
+                # masking a real drop from the TRUE pre-fix count (4). Both
+                # sides of this comparison must come from calling the same
+                # analyze_code() on directly comparable input (original vs
+                # patched), never one historical number against one fresh
+                # one, so a genuine fix always shows a genuine, honest delta.
+                before_report = analyze_code(original, path, _predictor, language)
+                before_findings = before_report["summary"]["counts"]["total"]
                 # Re-analyze the FULL file fresh (not the verification-scope
                 # slice) so the new stored entry's counts/hotspots are the
                 # real post-fix state, same shape as a normal scan's entry.

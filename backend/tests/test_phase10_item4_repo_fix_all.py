@@ -163,21 +163,56 @@ def test_repo_fix_all_unknown_repo_id_404():
     assert r.status_code == 404
 
 
-def test_repo_fix_all_modal_totals_never_claim_a_drop_the_dashboard_cant_show(monkeypatch):
+def test_repo_fix_all_untouched_file_keeps_the_stored_baseline(monkeypatch):
     """Phase 13: a repo scan's STORED baseline count for a file can
     legitimately disagree with a fresh re-scan of that file's exact stored
     content - in production this happens because secret redaction changes
     a `_SECRET = "<value>"` line's content between original-scan-time and
     now, so CG-S108 fires on a live re-scan but was never in the stored
-    baseline. Reproduced directly here (without needing real secret
-    redaction): after a normal scan, the stored baseline count for a file
-    with a genuinely fixable bare-except is overwritten to 0, without
-    touching the real stored file content, which is still genuinely
-    fixable. Fix All must report "0 -> 0" (matching the stored dashboard
-    total, which can't drop a thing it never counted), never the
-    fresh-re-scan-based "2 -> 0" that used to be reported here - that
-    number implied a dashboard drop one bigger than the dashboard's real
-    total ever had to give."""
+    baseline. For a file Fix All does NOT touch (no verified fix applied),
+    it must keep reporting the STORED baseline on both sides ("N -> N"),
+    never substitute a fresh re-scan's different number - there was nothing
+    to drop, so there is nothing to recompute."""
+    files = {"a.py": "def clean():\n    return 1 + 1\n"}   # genuinely 0 findings, untouched either way
+    scan = _scan_with_files(monkeypatch, files, owner="repofixall4", repo="demo4")
+    repo_id = scan["stored_id"]
+
+    from app import storage
+    data = storage.get_repository(repo_id)
+    stored_scan = data["scan"]
+    a_entry = next(f for f in stored_scan["files"] if f["file"] == "a.py")
+    # Simulate a stale baseline that claims a (bogus) finding Fix All has
+    # no fixer for, so the file is a "candidate" but is never touched.
+    a_entry["counts"] = {"critical": 0, "high": 0, "medium": 0, "low": 1, "total": 1}
+    a_entry["findings"] = [{"rule_id": "CG-Q302", "line": 1, "title": "stale finding", "severity": "low",
+                             "type": "quality", "cwe": "", "confidence": 0.5}]
+    stored_scan["findings"] = {"critical": 0, "high": 0, "medium": 0, "low": 1, "total": 1}
+    storage.update_repository_summary(repo_id, stored_scan)
+
+    r = client.post(f"/api/repository/{repo_id}/fix-all")
+    assert r.status_code == 200
+    body = r.json()
+    by_file = {e["file"]: e for e in body["per_file"]}
+    entry = by_file["a.py"]
+    assert entry["fixed"] == 0
+    assert entry["before_findings"] == 1   # stored baseline, unchanged - never substituted
+    assert entry["after_findings"] == 1
+
+
+def test_repo_fix_all_touched_file_shows_the_true_delta_even_against_a_stale_baseline(monkeypatch):
+    """Phase 13b: a REAL, observed self-contradiction - "Fixed: 1, Before: 3,
+    After: 3" (identical) - happened because a file's STORED baseline was
+    already undercounting (missing a real finding a live re-scan would
+    find), and that undercounted baseline happened to coincidentally equal
+    the CORRECT post-fix count once the fix removed a different finding.
+    Reproduced directly: after a normal scan, the stored baseline for a
+    file with TWO genuinely fixable bare-excepts is overwritten down to 1
+    (as if one had been invisible to the original scan), without touching
+    the real stored file content - both are still genuinely present and
+    fixable. For a file Fix All DOES touch, "before" must now be a FRESH
+    re-analysis of the pre-fix content (2 - the true count), never the
+    stale baseline (1) - so "Fixed: 2" always shows a real, honest "2 -> 0"
+    delta, never a self-contradictory tie."""
     files = {
         "a.py": (
             "def f():\n"
@@ -193,7 +228,7 @@ def test_repo_fix_all_modal_totals_never_claim_a_drop_the_dashboard_cant_show(mo
             "        pass\n"
         ),
     }
-    scan = _scan_with_files(monkeypatch, files, owner="repofixall4", repo="demo4")
+    scan = _scan_with_files(monkeypatch, files, owner="repofixall5", repo="demo5")
     repo_id = scan["stored_id"]
 
     from app import storage
@@ -202,10 +237,9 @@ def test_repo_fix_all_modal_totals_never_claim_a_drop_the_dashboard_cant_show(mo
     a_entry = next(f for f in stored_scan["files"] if f["file"] == "a.py")
     assert a_entry["counts"]["total"] == 2   # sanity: both bare-excepts genuinely found at scan time
     # Simulate the mismatch: the stored baseline now says only 1 finding for
-    # this file (as if the other had been invisible to the original scan,
-    # e.g. because secret redaction changed that line's content afterward)
-    # - the real stored file content (data["files"]["a.py"]) is left
-    # untouched, so BOTH are still genuinely present and fixable.
+    # this file (as if the other had been invisible to the original scan) -
+    # the real stored file content is left untouched, so BOTH are still
+    # genuinely present and fixable.
     a_entry["counts"] = {"critical": 0, "high": 1, "medium": 0, "low": 0, "total": 1}
     a_entry["findings"] = a_entry["findings"][:1]
     stored_scan["findings"] = {"critical": 0, "high": 1, "medium": 0, "low": 0, "total": 1}
@@ -217,14 +251,20 @@ def test_repo_fix_all_modal_totals_never_claim_a_drop_the_dashboard_cant_show(mo
 
     by_file = {e["file"]: e for e in body["per_file"]}
     entry = by_file["a.py"]
-    assert entry["fixed"] == 2               # BOTH real bare-excepts get fixed
-    assert entry["before_findings"] == 1     # matches the STORED (tampered) baseline, not the real "2" a fresh re-scan sees
-    assert entry["after_findings"] == 0      # genuinely 0 findings left after fixing both
-    assert body["total_findings_before"] == 1
+    assert entry["fixed"] == 2              # BOTH real bare-excepts get fixed
+    assert entry["before_findings"] == 2    # TRUE fresh pre-fix count, NOT the stale baseline (1)
+    assert entry["after_findings"] == 0     # genuinely 0 findings left after fixing both
+    assert entry["before_findings"] > entry["after_findings"]   # never again a self-contradictory tie
+    assert body["total_findings_before"] == 2
     assert body["total_findings_after"] == 0
-    # the dashboard's own aggregate total must match "after", not drop
-    # further than the baseline it started from.
+
+    # the dashboard's own aggregate total reflects the TRUE post-fix state,
+    # re-fetching the stored scan must agree (never estimated).
     assert body["repository_totals"]["findings"]["total"] == 0
+    reloaded = storage.get_repository(repo_id)
+    assert reloaded["scan"]["findings"]["total"] == 0
+    reloaded_a = next(f for f in reloaded["scan"]["files"] if f["file"] == "a.py")
+    assert reloaded_a["counts"]["total"] == 0
 
 
 def test_repo_fix_all_skips_unsupported_languages_and_error_files(monkeypatch):
