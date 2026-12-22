@@ -457,14 +457,41 @@ def _fix_all_for_code(code: str, filename: str, language: str | None, max_fixes:
 
     results = []
     fixed = skipped = 0
-    # (rule_id, line) from a FRESH re-analysis each iteration - always accurate
-    # since it's recomputed from `current`, never a stale earlier snapshot. A
-    # sibling fix landing on the SAME line (e.g. CG-B205 adding a timeout=
-    # argument to the same requests.get() call CG-S110 flags) changes that
-    # line's snippet text but not its line number, so keying on line (not
-    # snippet) is what actually prevents re-attempting an already-skipped,
-    # still-unresolved finding.
-    attempted: set[tuple[str, int]] = set()
+    # Two independent dedup keys, from a FRESH re-analysis each iteration -
+    # always accurate since recomputed from `current`, never a stale earlier
+    # snapshot. Neither key alone is sufficient:
+    #   - by LINE: a sibling fix landing on the SAME line (e.g. CG-B205
+    #     adding a timeout= argument to the same requests.get() call CG-S110
+    #     flags) changes that line's text but not its line number - keying
+    #     on line catches this and correctly skips re-attempting an already-
+    #     skipped, still-unresolved finding there.
+    #   - by DISTANCE FROM END OF FILE: a fix ANYWHERE ABOVE a still-
+    #     unfixable finding shifts every line below it by a constant delta,
+    #     so line-only keying treated the shifted finding as brand new and
+    #     re-attempted (and re-skipped) it every single iteration -
+    #     observed live on a real 34-finding file: each of its 8 genuinely
+    #     fixable bare-except findings sat below several NEEDS_REVIEW
+    #     findings that kept "reappearing" at new line numbers after every
+    #     real fix, so only ~2 of the 8 real fixes landed per Fix-All click
+    #     before the budget was consumed re-deciding things already known
+    #     to be unfixable - it took 3 manual re-runs to reach all 8.
+    #     (total_lines - line) is invariant under any shift caused by a fix
+    #     strictly above this finding (both the finding's line number and
+    #     the file's total line count move by the same delta), so this
+    #     recognizes "I already tried this exact still-unresolved finding"
+    #     regardless of where it now sits - freeing the budget for
+    #     genuinely new candidates in a single pass. Snippet TEXT was tried
+    #     first and rejected: two genuinely different findings can have
+    #     byte-identical snippets (e.g. the same `except Exception: pass`
+    #     boilerplate in two different functions), which collapsed them
+    #     into one and silently dropped a real, independently-fixable
+    #     second instance - a regression caught by an existing test.
+    #     Distance-from-end has no such collision risk: it encodes POSITION,
+    #     not TEXT, and two genuinely different findings essentially never
+    #     share the same original line AND the same distance from EOF.
+    # A finding only needs to match EITHER key to count as already-tried.
+    attempted_lines: set[tuple[str, int]] = set()
+    attempted_offsets: set[tuple[str, int]] = set()
 
     while len(results) < max_fixes:
         if _time.monotonic() - t_start > TIME_BUDGET:
@@ -474,14 +501,17 @@ def _fix_all_for_code(code: str, filename: str, language: str | None, max_fixes:
 
         scope_code, scope_meta = _repair_scope(current, filename, language)
         fresh = analyze_code(scope_code, filename, _predictor, language)
+        total_lines = len(scope_code.splitlines())
         candidates = [f for f in fresh["findings"]
                      if f["type"] in ("security", "correctness", "bug")
-                     and (f["rule_id"], f["line"]) not in attempted
+                     and (f["rule_id"], f["line"]) not in attempted_lines
+                     and (f["rule_id"], total_lines - f["line"]) not in attempted_offsets
                      and (rule_filter is None or f["rule_id"] in rule_filter)]
         if not candidates:
             break
         f = candidates[0]
-        attempted.add((f["rule_id"], f["line"]))
+        attempted_lines.add((f["rule_id"], f["line"]))
+        attempted_offsets.add((f["rule_id"], total_lines - f["line"]))
 
         try:
             res = generate_and_verify(current, filename, f, language,

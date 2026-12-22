@@ -361,3 +361,51 @@ def test_repo_fix_all_default_budget_reaches_a_real_fix_past_many_unfixable_find
     assert entry["after_findings"] < entry["before_findings"]
     assert body["files_changed"] == 1
     assert body["total_fixed"] > 0
+
+
+def test_fix_all_reaches_a_second_real_fix_after_the_first_fix_shifts_unfixable_padding():
+    """Reproduces a real, live-repo-observed multi-run-required bug: once a
+    fix is applied, every finding BELOW it shifts to a new line number -
+    including already-skipped, still-unfixable ones, which then look
+    "new" again and get RE-attempted, burning through the attempt budget
+    before ever reaching a SECOND genuinely fixable finding further down.
+    Observed live: a 34-finding file with 8 real fixable bare-except
+    findings needed 3 separate "Fix All" clicks to fix all 8, because each
+    run's budget was mostly consumed re-deciding things already known to
+    be unfixable.
+
+    Fixture: 6 unfixable (high-severity, sorted FIRST) undefined-variable
+    findings sit, by LINE, physically AFTER the first fixable bare-except
+    - so fixing it shifts all 6 of them. A second fixable bare-except sits
+    after them. With max_fixes=10: the old line-only dedup needed 6 + 1 +
+    6 (re-attempted, now-shifted padding) = 13 attempts just to re-reach
+    the second fix - never gets there within 10. The fix (dedup also by
+    distance-from-end-of-file, invariant under this exact shift) only
+    needs 6 + 1 + 1 = 8 attempts, comfortably within 10, so BOTH real
+    fixes land in a single call."""
+    code = (
+        "def real_bug_1():\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "\n"
+        + "".join(f"def guard_{i}():\n    return undefined_zz_{i}\n" for i in range(6))
+        + "\n"
+        "def real_bug_2():\n"
+        "    try:\n"
+        "        return 2\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    resp = client.post("/api/fix/all", json={
+        "code": code, "filename": "a.py", "language": "python", "max_fixes": 10,
+    })
+    assert resp.status_code == 200
+    data = resp.json()
+    fixed_rule_lines = [(r["rule_id"], r["status"]) for r in data["results"] if r["status"] == "VERIFIED"]
+    assert len([x for x in fixed_rule_lines if x[0] == "CG-B201"]) == 2, (
+        "both real bare-except findings must be fixed within budget - only one means a fix "
+        "shifted the other unfixable findings back into the budget as if they were new"
+    )
+    assert data["fixed"] == 2
