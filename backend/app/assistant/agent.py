@@ -27,6 +27,7 @@ Two engines, same tools:
 from __future__ import annotations
 
 import json
+import logging
 import pickle
 import re
 from pathlib import Path
@@ -183,6 +184,17 @@ def _grounding_line(ctx: dict, scope: str) -> str:
 
 
 def _run_llm(message: str, ctx: dict) -> dict | None:
+    """Returns None on ANY failure - no response, no tool call AND no text,
+    or the iteration budget exhausted without ever producing a final
+    answer - and the caller (run_agent) silently falls back to the
+    deterministic engine whenever that happens. "Silently" used to also
+    mean "with zero trace of WHY" - every fallback path here now logs the
+    specific reason, so a user-reported "it used the built-in engine that
+    time" is diagnosable from logs instead of requiring a live repro (a
+    local model's non-zero temperature means a given message is NOT
+    guaranteed to behave the same way twice - a repro attempt can succeed
+    even when the original live failure was real)."""
+    log = logging.getLogger("codeguardian")
     scope = ctx.get("scope", "analyze")
     base_prompt = SYSTEM_PROMPT_REPOSITORY if scope == "repository" else SYSTEM_PROMPT_ANALYZE
     system_prompt = base_prompt + _grounding_line(ctx, scope)
@@ -192,14 +204,18 @@ def _run_llm(message: str, ctx: dict) -> dict | None:
         {"role": "user", "content": message},
     ]
     actions: list[dict] = []
-    for _ in range(MAX_TOOL_ITERATIONS):
+    for i in range(MAX_TOOL_ITERATIONS):
         resp = llm_chat_with_tools(messages, tool_schemas)
         if resp is None:
+            log.info("[ASSISTANT-LLM] no response from provider at iteration %d/%d (scope=%s) - "
+                      "falling back to the deterministic engine", i + 1, MAX_TOOL_ITERATIONS, scope)
             return None
         if not resp["tool_calls"]:
             cfg = llm_config()
             reply = resp["content"]
             if not reply:
+                log.info("[ASSISTANT-LLM] empty content AND no tool call at iteration %d/%d (scope=%s) - "
+                          "falling back to the deterministic engine", i + 1, MAX_TOOL_ITERATIONS, scope)
                 return None   # no tool call AND no text - nothing honest to show
             is_local = cfg.get("provider") in ("ollama", "local")
             engine = f"llm:{cfg['model']}" + (" (local)" if is_local else "")
@@ -217,6 +233,8 @@ def _run_llm(message: str, ctx: dict) -> dict | None:
             if isinstance(result, dict) and result.get("action"):
                 actions.append(result["action"])
             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(result)})
+    log.info("[ASSISTANT-LLM] exceeded the %d-call iteration budget without a final answer (scope=%s) - "
+              "falling back to the deterministic engine", MAX_TOOL_ITERATIONS, scope)
     return None   # exceeded the iteration budget without a final answer
 
 

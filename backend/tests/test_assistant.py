@@ -334,6 +334,31 @@ def test_llm_loop_gives_up_after_the_iteration_budget_and_falls_back(monkeypatch
     assert result["engine"] == "deterministic"   # fell back after MAX_TOOL_ITERATIONS
 
 
+def test_llm_fallback_reasons_are_logged_not_silent(monkeypatch, caplog):
+    """Every _run_llm -> None path used to be completely silent - a user
+    reporting "it used the built-in engine that time" was undiagnosable
+    without a live repro, which a non-zero-temperature local model is not
+    guaranteed to reproduce. Each fallback reason must now be logged."""
+    import logging as _logging
+    monkeypatch.setattr(agent, "llm_available", lambda: True)
+
+    def always_calls_a_tool(messages, schemas, max_tokens=600):
+        return {"role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_x", "name": "get_scores", "arguments": {}}]}
+
+    monkeypatch.setattr(agent, "llm_chat_with_tools", always_calls_a_tool)
+    ctx = {"report": analyze_code(VULN_CODE, "a.py"), "code": VULN_CODE, "filename": "a.py"}
+    with caplog.at_level(_logging.INFO, logger="codeguardian"):
+        agent.run_agent("why is my security score low?", ctx)
+    assert any("ASSISTANT-LLM" in r.message and "iteration budget" in r.message for r in caplog.records)
+
+    caplog.clear()
+    monkeypatch.setattr(agent, "llm_chat_with_tools", lambda *a, **k: None)
+    with caplog.at_level(_logging.INFO, logger="codeguardian"):
+        agent.run_agent("why is my security score low?", ctx)
+    assert any("ASSISTANT-LLM" in r.message and "no response from provider" in r.message for r in caplog.records)
+
+
 def test_llm_loop_malformed_tool_arguments_never_crash_the_request(monkeypatch):
     """llm_chat_with_tools() itself guards malformed JSON arguments (see
     llm_provider.py), but the agent loop must also survive a tool call whose
