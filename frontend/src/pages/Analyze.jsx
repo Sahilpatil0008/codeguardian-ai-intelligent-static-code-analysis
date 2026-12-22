@@ -1,6 +1,7 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { ShieldCheck, Sparkles } from 'lucide-react'
 import { useAppState } from '../state/AppStateContext.jsx'
+import { suggestLanguageMismatch } from '../lib/languageMismatch.js'
 import { PageHeader } from '../shell/PageHeader.jsx'
 import Editor from '../components/Editor.jsx'
 import RunPanel from '../components/RunPanel.jsx'
@@ -34,6 +35,9 @@ export default function Analyze() {
     activeFindingId, jumpLine, runtimeFinding, isStale, setRuntimeFinding,
   } = useAppState()
   const [detail, setDetail] = useState(null) // { issue, tab } | null
+  const [dismissedMismatch, setDismissedMismatch] = useState(null) // the suggested language we last dismissed
+  const suggestedLanguage = useMemo(() => suggestLanguageMismatch(code, language), [code, language])
+  const showMismatchBanner = suggestedLanguage && suggestedLanguage !== dismissedMismatch
 
   return (
     <div className="space-y-5">
@@ -67,6 +71,20 @@ export default function Analyze() {
             <span className="kbd">Ctrl</span> <span className="kbd">↵</span> to analyze
           </span>
         </div>
+        {showMismatchBanner && (
+          <div className="language-mismatch-banner" role="status">
+            This looks like <strong>{suggestedLanguage}</strong> code, but the language is set to{' '}
+            <strong>{language}</strong>. Analysis will still run - just a heads up in case that's not intended.
+            <button
+              type="button"
+              className="language-mismatch-dismiss"
+              onClick={() => setDismissedMismatch(suggestedLanguage)}
+              aria-label="Dismiss language mismatch suggestion"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         <Editor
           filename={filename}
           code={code}

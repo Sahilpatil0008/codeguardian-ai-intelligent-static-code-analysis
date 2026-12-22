@@ -1,6 +1,6 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeAll } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import Issues from './Issues.jsx'
 
@@ -20,6 +20,7 @@ function bigFindings(n) {
     id: `f${i}`, rule_id: `CG-S${i % 20}`, line: i + 1, end_line: i + 1,
     title: `Finding number ${i}`, severity: 'medium', cwe: 'CWE-95',
     confidence: 0.8, type: 'security', snippet: `line ${i}`, explanation: 'why it matters',
+    where: `big.py:func_${i}()`,
   }))
 }
 
@@ -60,6 +61,26 @@ describe('Issues page - virtualized list for large finding counts', () => {
     const scrollEl = container.querySelector('.issues-virtual-list')
     fireEvent.scroll(scrollEl, { target: { scrollTop: 1500 * 56 } })
     expect(screen.getByText('Finding number 1500')).toBeInTheDocument()
+  })
+
+  it('Phase 10 item 1 regression: every virtualized row shows its OWN distinct, correct location - not a shared/stale index (reported symptom: every row showed "unsafe_query_1886()" regardless of which row it was)', () => {
+    const n = 1200
+    const { container } = setup(n)
+    const scrollEl = container.querySelector('.issues-virtual-list')
+
+    // Sample rows at the top, middle, and deep into the scrolled range -
+    // a bug that only corrupts the visible window (not the underlying
+    // array) would still show distinct values near the top but collapse
+    // once scrolled, so the deep samples are the ones that actually matter.
+    const sampleIndices = [0, 1, 50, 300, 599, 900, n - 2, n - 1]
+    for (const i of sampleIndices) {
+      fireEvent.scroll(scrollEl, { target: { scrollTop: Math.max(0, (i - 2) * 56) } })
+      const expectedWhere = `big.py:func_${i}()`
+      // Scoped to the virtualized list itself - the detail pane separately
+      // (and correctly) shows the SAME text for whichever issue is active,
+      // which would otherwise look like a false "duplicate" match here.
+      expect(within(scrollEl).getByText(expectedWhere)).toBeInTheDocument()
+    }
   })
 
   it('j/k keyboard navigation still reaches findings outside the initially rendered window', () => {

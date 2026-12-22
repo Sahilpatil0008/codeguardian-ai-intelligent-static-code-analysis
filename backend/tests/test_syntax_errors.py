@@ -125,15 +125,36 @@ def test_analyze_endpoint_reports_syntax_error_honestly():
     assert body["summary"]["security_score"] is None
 
 
-def test_fix_generate_does_not_crash_on_syntax_error_finding():
+def test_fix_generate_does_not_crash_on_an_unfixable_syntax_error_finding():
+    """Phase 10 item 3 added a BOUNDED deterministic syntax-error fixer for
+    a small, explicit set of unambiguous patterns (missing ':'/';'  on a
+    header/simple-statement line, a single stray extra closing bracket) -
+    this is NOT one of those patterns (a genuine indentation mismatch),
+    so it must still fall through to manual review, never crash, and
+    never claim VERIFIED by guessing."""
+    code = "def foo():\n    x = 1\n  y = 2\n    return x\n"
+    r = client.post("/api/fix/generate",
+                    json={"code": code, "filename": "bad.py", "rule_id": "syntax-error", "line": 3})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["decision"] != "VERIFIED"
+    assert body["status"] in ("NEEDS_REVIEW", "REJECTED")
+
+
+def test_fix_generate_fixes_a_missing_colon_the_one_bounded_pattern_it_handles():
+    """The exact pattern Phase 10 item 3 DOES handle: a missing ':' at the
+    end of an `if` header. Must go through the same verify-then-offer
+    pipeline as every other fix - only reported fixed because the patched
+    code actually re-parses and the syntax finding is confirmed gone."""
     code = "if True\n    pass\n"
     r = client.post("/api/fix/generate",
                     json={"code": code, "filename": "bad.py", "rule_id": "syntax-error", "line": 1})
     assert r.status_code == 200
     body = r.json()
-    # no deterministic auto-fix for syntax errors - never silently "fixed"
-    assert body["decision"] != "VERIFIED"
-    assert body["status"] in ("NEEDS_REVIEW", "REJECTED")
+    assert body["decision"] == "VERIFIED"
+    assert "if True:" in body["fixed_code"]
+    after = analyze_code(body["fixed_code"], "bad.py")
+    assert after["parse_ok"] is True
 
 
 def test_fix_offered_only_once_patched_code_parses():

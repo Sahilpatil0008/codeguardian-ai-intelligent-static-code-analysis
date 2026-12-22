@@ -296,6 +296,17 @@ export async function retryFailedFiles(repoId, onEvent, scanId) {
   return final
 }
 
+export async function repositoryFixAll(repoId, maxFixesPerFile = 10) {
+  const res = await fetch(`${BASE}/api/repository/${repoId}/fix-all?max_fixes_per_file=${maxFixesPerFile}`, {
+    method: 'POST',
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.detail || err.message || `Repo-wide fix failed (${res.status})`)
+  }
+  return await res.json()
+}
+
 export async function fetchRepoFile(repoId, path) {
   const res = await fetch(`${BASE}/api/repository/${repoId}/file?path=${encodeURIComponent(path)}`)
   if (!res.ok) throw new Error('File not available')

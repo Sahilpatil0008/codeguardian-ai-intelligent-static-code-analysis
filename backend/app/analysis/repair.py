@@ -509,8 +509,229 @@ def _fix_undefined_variable(lines, line, snippet, rule_id):
                  [(line, line, [new_line])])
 
 
+def _fix_unused_import(lines, line, snippet, rule_id):
+    """Removes the whole import statement if nothing it binds is used
+    anywhere else in the file; for a multi-name import, removes only the
+    unused name(s) and keeps the statement if anything else from it is
+    still read. Re-derives everything from the CURRENT file text (not the
+    stale finding) and re-checks usage itself before touching anything -
+    if a name turns out to still be used, that name (or the whole
+    statement, if that's the only name) is left untouched rather than
+    risk deleting something needed."""
+    start = line - 1
+    if start < 0 or start >= len(lines):
+        return None
+    # Balance parens to find the real end of a (possibly multi-line)
+    # `from x import (a, b, c)` statement - most imports are single-line,
+    # in which case this loop exits immediately with end == start.
+    end = start
+    depth = lines[start].count("(") - lines[start].count(")")
+    while depth > 0 and end + 1 < len(lines):
+        end += 1
+        depth += lines[end].count("(") - lines[end].count(")")
+    if depth != 0:
+        return None   # unbalanced - don't guess at the statement's extent
+
+    block = "\n".join(lines[start:end + 1])
+    m_from = re.match(r"^(\s*)from\s+([\w.]+)\s+import\s+(.+)$", block, re.S)
+    m_plain = re.match(r"^(\s*)import\s+(.+)$", block, re.S)
+    if m_from:
+        indent, module, rest = m_from.groups()
+        is_from = True
+    elif m_plain:
+        indent, rest = m_plain.groups()
+        module = None
+        is_from = False
+    else:
+        return None
+
+    rest = rest.strip()
+    had_parens = rest.startswith("(") and rest.endswith(")")
+    inner = rest[1:-1].strip() if had_parens else rest
+    raw_names = [p.strip() for p in inner.split(",") if p.strip()]
+    if not raw_names or any(n in ("*",) for n in raw_names):
+        return None   # `from x import *` - nothing specific to remove
+
+    rest_of_file = "\n".join(lines[:start] + lines[end + 1:])
+
+    def bound_name(entry: str) -> str:
+        parts = entry.split(" as ")
+        return parts[-1].strip() if len(parts) > 1 else entry.strip()
+
+    kept, removed_any = [], False
+    for entry in raw_names:
+        name = bound_name(entry)
+        if not name or not re.match(r"^\w+$", name):
+            kept.append(entry)   # can't confidently parse this entry - keep it, don't guess
+            continue
+        if len(re.findall(rf"\b{re.escape(name)}\b", rest_of_file)) == 0:
+            removed_any = True
+        else:
+            kept.append(entry)
+
+    if not removed_any:
+        return None   # every name is actually still used - nothing to do
+
+    if not kept:
+        return Patch(rule_id, line, "Remove unused import", [(line, end + 1, [])])
+
+    joined = ", ".join(kept)
+    new_stmt = (f"{indent}from {module} import " + (f"({joined})" if had_parens else joined)
+                if is_from else f"{indent}import {joined}")
+    return Patch(rule_id, line, "Remove unused name(s) from import", [(line, end + 1, [new_stmt])])
+
+
+def _fix_unused_variable(lines, line, snippet, rule_id):
+    """Deletes a `name = <rhs>` assignment line ONLY when it is provably
+    safe: a single simple target (no tuple/attribute/subscript, no
+    augmented assignment), an RHS with no call (a call could have a side
+    effect that matters even if its result is discarded - deleting the
+    line would silently drop that side effect, which this never does),
+    and the name provably never read anywhere else in the file. Any of
+    these failing falls through to manual review rather than guessing."""
+    start = line - 1
+    if start < 0 or start >= len(lines):
+        return None
+    target = lines[start]
+    m = re.match(r"^(\s*)(\w+)\s*=(?!=)\s*(.+?)\s*$", target)
+    if not m:
+        return None
+    indent, name, rhs = m.groups()
+    if name.startswith("_"):
+        return None
+    if "(" in rhs or ")" in rhs:
+        return None   # might be a call with a side effect - don't guess
+    rest_of_file = "\n".join(lines[:start] + lines[start + 1:])
+    if len(re.findall(rf"\b{re.escape(name)}\b", rest_of_file)) > 0:
+        return None   # actually still referenced somewhere - leave for manual review
+    return Patch(rule_id, line, f"Remove unused variable '{name}'", [(line, line, [])])
+
+
+_PY_HEADER_KEYWORDS = ("if", "elif", "else", "for", "while", "def", "class")
+
+
+def _find_single_extra_closing_bracket(lines):
+    """Scans the WHOLE file for exactly one unmatched CLOSING bracket - a
+    stray `)`/`]`/`}` with no corresponding opener. Deliberately narrow:
+    does not attempt to find or insert a MISSING closer (the insertion
+    point there is genuinely ambiguous - end of line? end of statement?
+    end of block? - which is exactly the kind of guess this fixer must
+    not make), and bails (returns None) the moment more than one real
+    imbalance is found rather than trying to reconcile several. Skips
+    characters inside '...'/"..." string literals (naive, no escape
+    handling) so a bracket character that's just part of a string's text
+    doesn't get misread as a real one - re-parsing after the patch is the
+    actual safety net regardless."""
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack = []
+    extra = None
+    for li, raw in enumerate(lines):
+        in_str = None
+        i = 0
+        while i < len(raw):
+            ch = raw[i]
+            if in_str:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            elif ch in ("'", '"'):
+                in_str = ch
+            elif ch in "([{":
+                stack.append((ch, li, i))
+            elif ch in ")]}":
+                if stack and stack[-1][0] == pairs[ch]:
+                    stack.pop()
+                else:
+                    if extra is not None:
+                        return None   # more than one real imbalance - don't guess
+                    extra = (li, i)
+            i += 1
+    if extra is not None:
+        return extra
+    return None   # either balanced, or only unclosed openers (a missing closer - not handled)
+
+
+def _fix_syntax_error(lines, line, snippet, rule_id, language):
+    """Bounded deterministic syntax-error repair - ONLY these exact,
+    unambiguous patterns, nothing else:
+      * Python: missing ':' at the end of an if/elif/else/for/while/def/
+        class header line.
+      * JS/C: missing ';' at the end of a simple statement.
+      * A single stray extra closing bracket/parenthesis anywhere in the
+        file (any language).
+    `language` is bound explicitly per-registry (see PY_FIXES/JS_FIXES/
+    C_FIXES below) rather than guessed from the line text - guessing from
+    keywords alone would (and in an earlier version of this function,
+    did) misfire on a JS/C `if (x > 0)` header, which looks like Python's
+    `if x > 0` but needs '{', not ':'. Anything outside this exact list
+    returns None (manual review) - never a best-effort guess. The
+    verify-then-offer pipeline is still the real safety net: a patch is
+    only ever reported fixed if the result actually re-parses AND the
+    syntax finding is confirmed gone."""
+    idx = line - 1
+    if 0 <= idx < len(lines):
+        target = lines[idx]
+        stripped = target.rstrip("\n")
+
+        if language == "python":
+            code_part, sep, comment = stripped.partition("#")
+            code_part = code_part.rstrip()
+            lstripped = code_part.lstrip()
+            is_header = lstripped.startswith("async def") or any(
+                lstripped == kw or lstripped.startswith(kw + " ") or lstripped.startswith(kw + "(")
+                for kw in _PY_HEADER_KEYWORDS
+            )
+            if is_header and code_part and not code_part.endswith(":"):
+                new_line = code_part + ":" + (f" #{comment}" if sep else "")
+                if new_line != target:
+                    return Patch(rule_id, line, "Add the missing ':' at the end of the block header",
+                                 [(line, line, [new_line])])
+
+        elif language in ("javascript", "c"):
+            code_part2, sep2, comment2 = stripped.partition("//")
+            code_part2 = code_part2.rstrip()
+            if (code_part2 and not code_part2.endswith((";", "{", "}", ":", ",", "("))
+                    and not re.match(r"^\s*(if|for|while|else|function|class|switch|try|catch|finally|do)\b",
+                                     code_part2)
+                    and re.match(r"^\s*(?:[\w.$\[\]*]+(?:\s+[\w.$\[\]*]+)*\s*(?:[-+*/%|&^]?=(?!=)|\+\+|--)\s*.+"
+                                 r"|return\b.*|break\s*|continue\s*|throw\b.*"
+                                 r"|[\w.$]+\s*\(.*\))\s*$", code_part2)):
+                new_line = code_part2 + ";" + (f" //{comment2}" if sep2 else "")
+                if new_line != target:
+                    return Patch(rule_id, line, "Add the missing ';' at the end of the statement",
+                                 [(line, line, [new_line])])
+
+    # ---- a single stray extra closing bracket anywhere in the file (any language) ----
+    extra = _find_single_extra_closing_bracket(lines)
+    if extra is not None:
+        li, ci = extra
+        bad_line = lines[li]
+        new_line = bad_line[:ci] + bad_line[ci + 1:]
+        return Patch(rule_id, li + 1, "Remove the single stray extra closing bracket",
+                     [(li + 1, li + 1, [new_line])])
+
+    return None
+
+
+def _fix_syntax_error_python(lines, line, snippet, rule_id):
+    return _fix_syntax_error(lines, line, snippet, rule_id, "python")
+
+
+def _fix_syntax_error_js(lines, line, snippet, rule_id):
+    return _fix_syntax_error(lines, line, snippet, rule_id, "javascript")
+
+
+def _fix_syntax_error_c(lines, line, snippet, rule_id):
+    return _fix_syntax_error(lines, line, snippet, rule_id, "c")
+
+
 PY_FIXES = {
     "CG-C110": _fix_undefined_variable,
+    "CG-Q304": _fix_unused_import,
+    "CG-Q305": _fix_unused_variable,
+    "syntax-error": _fix_syntax_error_python,
     "CG-S101": _fix_eval_exec,
     "CG-S102": _fix_pickle,
     "CG-S103": _fix_shell,
@@ -532,6 +753,7 @@ JS_FIXES = {
     "JS-S105": _fix_js_innerhtml,
     "JS-S107": _fix_js_secret,
     "JS-Q201": _fix_js_loose_eq,
+    "syntax-error": _fix_syntax_error_js,
 }
 C_FIXES = {
     "C-S101": _fix_c_gets,
@@ -540,6 +762,7 @@ C_FIXES = {
     "C-S104": _fix_c_strcpy,
     "C-S106": _fix_c_system,
     "C-B203": _fix_c_unchecked_malloc,
+    "syntax-error": _fix_syntax_error_c,
 }
 
 

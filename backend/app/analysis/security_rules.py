@@ -123,7 +123,17 @@ def _rule_sql(result: ParseResult) -> list[Finding]:
     # 1) direct interpolation inside execute(...) arguments
     # 2) taint-lite: variable assigned from an interpolated string, then
     #    passed to execute() on a later line
-    tainted_vars: dict[str, int] = {}   # var name -> line of the assignment
+    #
+    # tainted_vars maps a variable NAME to every line it was tainted-assigned
+    # on, not just the last one - a flat whole-file/whole-chunk walk (no
+    # scope tracking) means two unrelated functions can both use the same
+    # generic local name (e.g. "query", "sql"), and a dict keyed by name
+    # alone would let the LAST assignment silently clobber every earlier
+    # one, collapsing every later execute(query)'s reported line onto
+    # whichever assignment happened to be seen last - a real bug that only
+    # became visible at scale (many same-named vars) but reproduces on a
+    # file as small as two functions that both call their variable "query".
+    tainted_vars: dict[str, list[int]] = {}   # var name -> all assignment lines, in order
     for n, _ in walk(result.tree.root_node):
         if n.type != "assignment":
             continue
@@ -141,10 +151,13 @@ def _rule_sql(result: ParseResult) -> list[Finding]:
         if is_interp and ("select " in rtext.lower() or "insert " in rtext.lower()
                           or "update " in rtext.lower() or "delete " in rtext.lower()
                           or '"' in rtext or "'" in rtext):
-            tainted_vars[node_text(left, result.source)] = left.start_point[0] + 1
+            tainted_vars.setdefault(node_text(left, result.source), []).append(left.start_point[0] + 1)
 
     # TEST-E class: SQL string built from external input (input()/request) even
-    # when no execute() call is present in the snippet - flagged at reduced severity.
+    # when no execute() call is present in the snippet - flagged at reduced
+    # severity. One finding per distinct tainted variable NAME (first
+    # assignment), not one for the whole file - otherwise two different
+    # dangerous variables in the same file would silently report only one.
     if tainted_vars:
         text_all = result.source.decode("utf-8", "replace")
         has_external_input = "input(" in text_all or "request." in text_all
@@ -152,7 +165,8 @@ def _rule_sql(result: ParseResult) -> list[Finding]:
             call_name(n, result.source).rsplit(".", 1)[-1] in {"execute", "executemany", "executescript"}
             for n, _ in walk(result.tree.root_node) if n.type == "call")
         if has_external_input and not has_execute:
-            for var, taint_line in list(tainted_vars.items())[:1]:
+            for var, taint_lines in tainted_vars.items():
+                taint_line = taint_lines[0]
                 out.append(Finding(
                     rule_id="CG-S104", type="security",
                     title="SQL query string built from external input without parameterization",
@@ -174,15 +188,26 @@ def _rule_sql(result: ParseResult) -> list[Finding]:
                     or ".format(" in text
                     or ("+" in text and '"' in text)
                 )
-                # taint-lite: an execute(<tainted_var>) reference
+                # taint-lite: an execute(<tainted_var>) reference - bind THIS
+                # call to the NEAREST preceding assignment of that name (by
+                # line), not just any/the-last entry for that name, so two
+                # calls that happen to share a variable name each point at
+                # their own real assignment instead of collapsing onto one.
                 if not suspicious:
-                    for var, taint_line in tainted_vars.items():
-                        if var in text:
+                    call_line = _line_of(n)
+                    for var, taint_lines in tainted_vars.items():
+                        # word-boundary match, not plain substring - "query_1"
+                        # is a substring of "query_10"/"query_11"/..., which
+                        # would otherwise falsely match a sibling function's
+                        # unrelated same-prefix variable name.
+                        if re.search(rf"\b{re.escape(var)}\b", text):
+                            preceding = [l for l in taint_lines if l <= call_line]
+                            taint_line = max(preceding) if preceding else taint_lines[0]
                             suspicious = True
                             out.append(Finding(
                                 rule_id="CG-S104", type="security",
                                 title="Possible SQL injection via string interpolation",
-                                severity="critical", line=taint_line, end_line=_line_of(n),
+                                severity="critical", line=taint_line, end_line=call_line,
                                 snippet=_snippet_for(result, taint_line, taint_line),
                                 cwe="CWE-89", confidence=0.85,
                             ))

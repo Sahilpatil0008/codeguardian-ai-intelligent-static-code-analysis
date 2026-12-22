@@ -5,6 +5,8 @@ import { RepositoryHeader } from './RepositoryHeader.jsx'
 
 const retryFailedFiles = vi.fn()
 const cancelRepositoryScan = vi.fn().mockResolvedValue({ success: true })
+const repositoryFixAll = vi.fn()
+const fetchRepository = vi.fn()
 
 vi.mock('../../api.js', async () => {
   const actual = await vi.importActual('../../api.js')
@@ -12,6 +14,8 @@ vi.mock('../../api.js', async () => {
     ...actual,
     retryFailedFiles: (...a) => retryFailedFiles(...a),
     cancelRepositoryScan: (...a) => cancelRepositoryScan(...a),
+    repositoryFixAll: (...a) => repositoryFixAll(...a),
+    fetchRepository: (...a) => fetchRepository(...a),
   }
 })
 
@@ -88,5 +92,64 @@ describe('RepositoryHeader - Retry failed files', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /cancel/i }))
     expect(cancelRepositoryScan).toHaveBeenCalledWith(usedScanId)
+  })
+})
+
+describe('RepositoryHeader - repo-wide Auto-Fix All (Phase 10 item 4)', () => {
+  beforeEach(() => {
+    repositoryFixAll.mockReset()
+    fetchRepository.mockReset()
+  })
+
+  it('does not render the Fix All button for a live (unsaved) scan', () => {
+    render(<RepositoryHeader repo={repo()} />)   // no stored_id
+    expect(screen.queryByRole('button', { name: /fix all \(repo-wide\)/i })).toBeNull()
+  })
+
+  it('shows per-file results and re-fetches the full scan when files changed', async () => {
+    repositoryFixAll.mockResolvedValue({
+      files_considered: 2, files_changed: 1, total_fixed: 1,
+      total_findings_before: 3, total_findings_after: 2,
+      per_file: [{ file: 'a.py', fixed: 1, skipped: 0, before_findings: 3, after_findings: 2 }],
+      repository_totals: { findings: { total: 2 } },
+      bundle_b64: 'AAAA', bundle_filename: 'codeguardian-fixes-repo-1.zip',
+      disclaimer: 'Never written back to any real repository — only this stored scan\'s content changes.',
+    })
+    const reloadedScan = { ...repo(), findings: { total: 2 } }
+    fetchRepository.mockResolvedValue({ id: 1, scan: reloadedScan })
+    const onRetried = vi.fn()
+
+    render(<RepositoryHeader repo={repo({ stored_id: 1 })} onRetried={onRetried} />)
+    fireEvent.click(screen.getByRole('button', { name: /fix all \(repo-wide\)/i }))
+
+    expect(await screen.findByText(/1 of 2 file\(s\) changed/i)).toBeInTheDocument()
+    expect(screen.getByText('a.py')).toBeInTheDocument()
+    expect(screen.getByText(/never written back to any real repository/i)).toBeInTheDocument()
+
+    await waitFor(() => expect(fetchRepository).toHaveBeenCalledWith(1))
+    await waitFor(() => expect(onRetried).toHaveBeenCalledWith(reloadedScan))
+  })
+
+  it('shows "nothing to download" and does NOT re-fetch when no file changed', async () => {
+    repositoryFixAll.mockResolvedValue({
+      files_considered: 1, files_changed: 0, total_fixed: 0,
+      total_findings_before: 1, total_findings_after: 1,
+      per_file: [{ file: 'a.c', fixed: 0, skipped: 1, before_findings: 1, after_findings: 1 }],
+      repository_totals: { findings: { total: 1 } },
+      bundle_b64: null, bundle_filename: null,
+      disclaimer: 'Never written back to any real repository — only this stored scan\'s content changes.',
+    })
+    render(<RepositoryHeader repo={repo({ stored_id: 5 })} />)
+    fireEvent.click(screen.getByRole('button', { name: /fix all \(repo-wide\)/i }))
+
+    expect(await screen.findByText(/nothing to download/i)).toBeInTheDocument()
+    expect(fetchRepository).not.toHaveBeenCalled()
+  })
+
+  it('shows a normalized error, never a raw exception, on failure', async () => {
+    repositoryFixAll.mockRejectedValue(new Error('server exploded'))
+    render(<RepositoryHeader repo={repo({ stored_id: 2 })} />)
+    fireEvent.click(screen.getByRole('button', { name: /fix all \(repo-wide\)/i }))
+    expect(await screen.findByText(/server exploded/i)).toBeInTheDocument()
   })
 })

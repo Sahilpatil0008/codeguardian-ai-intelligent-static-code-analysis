@@ -161,6 +161,19 @@ textarea.code {
   color: #fda4af; font-size: 12.5px;
 }
 
+/* Phase 10 item 6: advisory, dismissible - amber not red, since this never
+   blocks analysis, just flags a likely mismatch. */
+.language-mismatch-banner {
+  margin: 8px 16px 0; padding: 8px 14px; border-radius: 9px;
+  background: rgba(250,204,21,.1); border: 1px solid rgba(250,204,21,.4);
+  color: #fde68a; font-size: 12.5px; display: flex; align-items: center; gap: 8px;
+}
+.language-mismatch-dismiss {
+  margin-left: auto; background: none; border: none; color: inherit;
+  cursor: pointer; font-size: 12px; opacity: .7; padding: 2px 4px;
+}
+.language-mismatch-dismiss:hover { opacity: 1; }
+
 /* ------------------------------------------------ dashboard empty */
 .empty { padding: 70px 30px; text-align: center; color: var(--muted); }
 .empty .big-shield { opacity: .85; margin-bottom: 18px; }

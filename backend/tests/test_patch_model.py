@@ -146,12 +146,16 @@ def test_deterministic_proposer_matches_the_legacy_apply_result():
 
 
 def test_deterministic_proposer_returns_none_for_unfixable_rules():
-    code = "x = 1\nunused_variable = 2\n"
+    # division by the literal zero (CG-C101) has no registered fixer and
+    # isn't expected to grow one - a reliable "still unfixable" anchor for
+    # this test even as more rules (like CG-Q304/CG-Q305, Phase 10) gain
+    # real fixers over time.
+    code = "x = 1\nunused_variable = 2\ny = 5 / 0\n"
     report = analyze_code(code, "a.py")
     unfixable = [f for f in report["findings"] if f["rule_id"] not in
                 ("CG-C110", "CG-S101", "CG-S102", "CG-S103", "CG-S104", "CG-S105",
                  "CG-S106", "CG-S107", "CG-S108", "CG-B201", "CG-B202", "CG-B203",
-                 "CG-B204", "CG-B205", "CG-Q301")]
+                 "CG-B204", "CG-B205", "CG-Q301", "CG-Q304", "CG-Q305")]
     if not unfixable:
         pytest.skip("no unfixable finding produced by this sample")
     finding = unfixable[0]

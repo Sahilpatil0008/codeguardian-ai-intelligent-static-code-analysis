@@ -44,8 +44,8 @@ from ..ml.predictor import Predictor
 from ..samples import SAMPLES
 from .chat import respond as chat_respond
 from .complete import complete as autocomplete
-from .github_scan import (GithubError, cancel_scan, normalize_url, retry_failed_files_stream,
-                          scan_repository, scan_repository_stream)
+from .github_scan import (GithubError, aggregate_file_entries, cancel_scan, normalize_url,
+                          retry_failed_files_stream, scan_repository, scan_repository_stream)
 from .runner import parse_traceback, run_isolated
 
 router = APIRouter(prefix="/api")
@@ -388,9 +388,14 @@ def fix_verify(req: FixRequest):
             "before": result.before, "after": result.after}
 
 
-@router.post("/fix/all")
-def fix_all(req: FixAllRequest):
-    """Auto-fix every finding that passes verification.
+def _fix_all_for_code(code: str, filename: str, language: str | None, max_fixes: int,
+                      time_budget: float = 150.0) -> dict:
+    """Auto-fix every finding that passes verification, for ONE file's code.
+
+    This is the exact Phase 4 per-file engine, factored out so the
+    repo-wide Auto-Fix All (Phase 10 item 4) calls the SAME logic once per
+    file instead of reimplementing it - no new fix logic, just a new
+    orchestration layer around this.
 
     Iterates findings in priority order; each VERIFIED / VERIFIED_WITH_WARNINGS
     patch is applied cumulatively to the working copy; NEEDS_REVIEW / REJECTED
@@ -408,11 +413,11 @@ def fix_all(req: FixAllRequest):
     import logging
     import time as _time
     log = logging.getLogger("codeguardian")
-    current = req.code
+    current = code
     t_start = _time.monotonic()
-    TIME_BUDGET = 150.0   # seconds; un-attempted findings are reported honestly
-    first_scope_code, first_scope_meta = _repair_scope(req.code, req.filename, req.language)
-    report = analyze_code(first_scope_code, req.filename, _predictor, req.language)
+    TIME_BUDGET = time_budget
+    first_scope_code, first_scope_meta = _repair_scope(code, filename, language)
+    report = analyze_code(first_scope_code, filename, _predictor, language)
 
     # Upfront, informational overlap detection (spec: "group, generate
     # independent patches, detect overlaps ... list the rest for manual
@@ -428,8 +433,8 @@ def fix_all(req: FixAllRequest):
         if f["type"] not in ("security", "correctness", "bug"):
             continue
         try:
-            ctx = extract_local_context(first_scope_code, f["line"], req.language or report_language(req.filename))
-            hunk = proposer.propose(first_scope_code, req.filename, req.language or report_language(req.filename), f, ctx)
+            ctx = extract_local_context(first_scope_code, f["line"], language or report_language(filename))
+            hunk = proposer.propose(first_scope_code, filename, language or report_language(filename), f, ctx)
         except Exception:
             hunk = None
         if hunk is not None:
@@ -451,14 +456,14 @@ def fix_all(req: FixAllRequest):
     # still-unresolved finding.
     attempted: set[tuple[str, int]] = set()
 
-    while len(results) < req.max_fixes:
+    while len(results) < max_fixes:
         if _time.monotonic() - t_start > TIME_BUDGET:
             results.append({"rule_id": None, "line": None, "title": "(batch time budget)",
                             "status": "SKIPPED", "reasons": ["Batch time budget reached - remaining findings not attempted"]})
             break
 
-        scope_code, scope_meta = _repair_scope(current, req.filename, req.language)
-        fresh = analyze_code(scope_code, req.filename, _predictor, req.language)
+        scope_code, scope_meta = _repair_scope(current, filename, language)
+        fresh = analyze_code(scope_code, filename, _predictor, language)
         candidates = [f for f in fresh["findings"]
                      if f["type"] in ("security", "correctness", "bug")
                      and (f["rule_id"], f["line"]) not in attempted]
@@ -468,7 +473,7 @@ def fix_all(req: FixAllRequest):
         attempted.add((f["rule_id"], f["line"]))
 
         try:
-            res = generate_and_verify(current, req.filename, f, req.language,
+            res = generate_and_verify(current, filename, f, language,
                                        scope_code=scope_code, scope_report=fresh)
         except Exception as e:  # never crash the batch
             results.append({"rule_id": f["rule_id"], "line": f["line"], "title": f["title"],
@@ -490,7 +495,7 @@ def fix_all(req: FixAllRequest):
         results.append(entry)
 
     final_scope = _cut_at_module_boundary(current, MAX_ANALYZE_LINES) if first_scope_meta else current
-    final_report = analyze_code(final_scope, req.filename, _predictor, req.language) if fixed else report
+    final_report = analyze_code(final_scope, filename, _predictor, language) if fixed else report
     return {
         "success": True,
         "fixed": fixed,
@@ -504,6 +509,157 @@ def fix_all(req: FixAllRequest):
         "after": {"security": final_report["summary"]["security_score"],
                   "bug_probability": final_report["summary"]["bug_probability"],
                   "findings": final_report["summary"]["counts"]["total"]},
+    }
+
+
+@router.post("/fix/all")
+def fix_all(req: FixAllRequest):
+    return _fix_all_for_code(req.code, req.filename, req.language, req.max_fixes)
+
+
+_REPO_FIX_ALL_SUPPORTED_LANGUAGES = {"python", "javascript", "c"}
+_REPO_FIX_ALL_MAX_FILES = 200          # files worth even attempting, in priority order
+_REPO_FIX_ALL_TIME_BUDGET_PER_FILE = 20.0   # seconds; generous enough for real fixes, bounded so one huge file can't stall the whole repo pass
+
+
+@router.post("/repository/{repo_id}/fix-all")
+def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=10, ge=1, le=25)):
+    """Repo-wide Auto-Fix All (Phase 10 item 4): applies every non-overlapping
+    verified fix across every analyzed file in a stored repo scan, re-
+    analyzing each touched file and recalculating the repo dashboard's
+    totals from the REAL post-fix state - never estimated from pre-fix
+    counts.
+
+    Reuses `_fix_all_for_code` (the exact Phase 4 per-file engine fix/all
+    already uses) once per file - no new fix logic, only this
+    orchestration layer. Each file is re-analyzed FRESH from its own full
+    stored content before fixing (same as the per-file path), so this
+    cannot hit item 1's indexing bug even at repo scale: there is no
+    shared/stale index here at all, since every file's fix pass is keyed
+    by that file's own path and starts from that file's own fresh
+    analysis, independently of every other file.
+
+    Output includes a downloadable zip of unified-diff .diff files (one
+    per file that was actually changed), with the same "never written
+    back to GitHub" disclaimer the per-file fix UI already uses - these
+    are local, in-memory patches against the stored scan's (redacted,
+    capped) content, nothing is pushed anywhere.
+    """
+    import base64
+    import difflib
+    import io
+    import zipfile
+
+    data = storage.get_repository(repo_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="repository scan not found")
+    scan = data["scan"]
+    stored_files = data["files"]              # path -> content (redacted, capped)
+    existing_entries = {f["file"]: f for f in (scan.get("files") or [])}
+
+    # Prioritize files that actually have findings, worst first - if the
+    # repo is too large to fully process in one request, the files most
+    # worth fixing are attempted first rather than in arbitrary order.
+    candidate_paths = [
+        p for p, entry in existing_entries.items()
+        if entry.get("language") in _REPO_FIX_ALL_SUPPORTED_LANGUAGES
+        and (entry.get("counts") or {}).get("total", 0) > 0
+        and p in stored_files
+    ]
+    candidate_paths.sort(key=lambda p: -(existing_entries[p]["counts"]["total"]))
+    candidate_paths = candidate_paths[:_REPO_FIX_ALL_MAX_FILES]
+
+    per_file_results = []
+    updated_entries = dict(existing_entries)
+    zip_buf = io.BytesIO()
+    touched_count = 0
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in candidate_paths:
+            original = stored_files[path]
+            language = existing_entries[path]["language"]
+            try:
+                result = _fix_all_for_code(original, path, language, max_fixes_per_file,
+                                           time_budget=_REPO_FIX_ALL_TIME_BUDGET_PER_FILE)
+            except Exception as e:
+                per_file_results.append({"file": path, "fixed": 0, "skipped": 0,
+                                         "before_findings": existing_entries[path]["counts"]["total"],
+                                         "after_findings": existing_entries[path]["counts"]["total"],
+                                         "error": str(e)})
+                continue
+
+            before_findings = result["before"]["findings"]
+            fixed_code = result.get("fixed_code")
+            if result["fixed"] and fixed_code and fixed_code != original:
+                touched_count += 1
+                # Re-analyze the FULL file fresh (not the verification-scope
+                # slice) so the new stored entry's counts/hotspots are the
+                # real post-fix state, same shape as a normal scan's entry.
+                fresh_report = analyze_code(fixed_code, path, _predictor, language)
+                c = fresh_report["summary"]["counts"]
+                updated_entries[path] = {
+                    "file": path, "language": fresh_report["language"],
+                    "risk_level": fresh_report["summary"]["risk_level"],
+                    "security_score": fresh_report["summary"]["security_score"],
+                    "bug_probability": fresh_report["summary"]["bug_probability"],
+                    "grade": fresh_report["summary"]["grade"],
+                    "quality": fresh_report["quality"]["score"],
+                    "counts": c,
+                    "findings": fresh_report["findings"][:20],
+                    "hotspots": fresh_report["hotspots"][:5],
+                    "cached": False,
+                }
+                after_findings = c["total"]
+                diff_text = "".join(difflib.unified_diff(
+                    original.splitlines(keepends=True), fixed_code.splitlines(keepends=True),
+                    fromfile=f"a/{path}", tofile=f"b/{path}"))
+                zf.writestr(f"{path}.diff", diff_text)
+            else:
+                after_findings = before_findings
+
+            per_file_results.append({
+                "file": path, "fixed": result["fixed"], "skipped": result["skipped"],
+                "before_findings": before_findings, "after_findings": after_findings,
+            })
+
+    files_list = list(updated_entries.values())
+    aggregates = aggregate_file_entries(files_list)
+    scan = {
+        **scan,
+        "files": sorted(files_list, key=lambda f: (-f["counts"]["total"], f["file"])),
+        "files_scanned": aggregates["files_scanned"],
+        "languages": aggregates["languages"],
+        "avg_bug_probability": aggregates["avg_bug_probability"],
+        "avg_security_score": aggregates["avg_security_score"],
+        "avg_quality_score": aggregates["avg_quality_score"],
+        "findings": aggregates["findings"],
+        "risk_level": aggregates["risk_level"],
+    }
+    storage.update_repository_summary(repo_id, scan)
+
+    total_fixed = sum(r["fixed"] for r in per_file_results)
+    total_before = sum(r["before_findings"] for r in per_file_results)
+    total_after = sum(r["after_findings"] for r in per_file_results)
+    bundle_b64 = base64.b64encode(zip_buf.getvalue()).decode("ascii") if touched_count else None
+
+    return {
+        "success": True,
+        "repo_id": repo_id,
+        "files_considered": len(candidate_paths),
+        "files_changed": touched_count,
+        "total_fixed": total_fixed,
+        "total_findings_before": total_before,
+        "total_findings_after": total_after,
+        "per_file": per_file_results,
+        "repository_totals": {
+            "findings": aggregates["findings"],
+            "avg_security_score": aggregates["avg_security_score"],
+            "avg_bug_probability": aggregates["avg_bug_probability"],
+            "avg_quality_score": aggregates["avg_quality_score"],
+            "risk_level": aggregates["risk_level"],
+        },
+        "bundle_b64": bundle_b64,
+        "bundle_filename": f"codeguardian-fixes-repo-{repo_id}.zip" if bundle_b64 else None,
+        "disclaimer": "Never written back to any real repository — only this stored scan's content changes.",
     }
 
 

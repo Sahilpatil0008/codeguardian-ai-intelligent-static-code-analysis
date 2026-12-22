@@ -1,11 +1,11 @@
 import React, { useRef, useState } from 'react'
-import { GitBranch, GitCommitHorizontal, Star, ExternalLink, Download, FileJson, FileCode2, RotateCcw, Database, RefreshCw } from 'lucide-react'
+import { GitBranch, GitCommitHorizontal, Star, ExternalLink, Download, FileJson, FileCode2, RotateCcw, Database, RefreshCw, Wrench } from 'lucide-react'
 import { Card, CardBody } from '../ui/Card.jsx'
 import { Badge } from '../ui/Badge.jsx'
 import { Button } from '../ui/Button.jsx'
 import { Dialog } from '../ui/Dialog.jsx'
-import { exportSarif, retryFailedFiles, cancelRepositoryScan, normalizeError } from '../../api.js'
-import { downloadBlob } from '../../lib/download.js'
+import { exportSarif, retryFailedFiles, repositoryFixAll, fetchRepository, cancelRepositoryScan, normalizeError } from '../../api.js'
+import { downloadBlob, downloadBase64 } from '../../lib/download.js'
 import { flattenRepoFindings } from '../../lib/repoAggregate.js'
 
 const RISK_TONE = { CRITICAL: 'danger', HIGH: 'danger', MEDIUM: 'warning', LOW: 'success' }
@@ -21,6 +21,39 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
   const [retryProgress, setRetryProgress] = useState(null)
   const [retryError, setRetryError] = useState(null)
   const retryScanId = useRef(null)
+
+  const [fixingAll, setFixingAll] = useState(false)
+  const [fixAllResult, setFixAllResult] = useState(null)
+  const [fixAllError, setFixAllError] = useState(null)
+  const [fixAllOpen, setFixAllOpen] = useState(false)
+
+  const runRepoFixAll = async () => {
+    if (!repo.stored_id) return
+    setFixingAll(true); setFixAllError(null); setFixAllResult(null)
+    try {
+      const result = await repositoryFixAll(repo.stored_id)
+      setFixAllResult(result)
+      setFixAllOpen(true)
+      if (result.files_changed > 0) {
+        // Re-fetch the full scan rather than hand-merge a partial object -
+        // the backend already recalculated files/totals/coverage from the
+        // real post-fix state (storage.update_repository_summary), so this
+        // is the one source of truth; reconstructing it client-side risks
+        // showing stale per-file rows next to fresh totals.
+        const reloaded = await fetchRepository(repo.stored_id)
+        onRetried?.(reloaded.scan)
+      }
+    } catch (e) {
+      setFixAllError(normalizeError(e, 'Repo-wide fix failed.'))
+    } finally {
+      setFixingAll(false)
+    }
+  }
+
+  const downloadFixAllBundle = () => {
+    if (!fixAllResult?.bundle_b64) return
+    downloadBase64(fixAllResult.bundle_filename || 'codeguardian-fixes.zip', fixAllResult.bundle_b64)
+  }
 
   const downloadJson = () => {
     downloadBlob(`${repo.name}-scan.json`, JSON.stringify(repo, null, 2))
@@ -93,8 +126,16 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
             <Button variant="secondary" size="sm" onClick={() => setExportOpen(true)}>
               <Download className="size-4" /> Export
             </Button>
+            {repo.stored_id != null && (
+              <Button variant="primary" size="sm" onClick={runRepoFixAll} loading={fixingAll} disabled={fixingAll}>
+                <Wrench className="size-4" /> Fix All (repo-wide)
+              </Button>
+            )}
           </div>
         </div>
+        {fixAllError && (
+          <div className="mt-2 rounded-md border border-critical/30 bg-critical/10 px-3 py-2 text-xs text-critical">{fixAllError}</div>
+        )}
 
         {repo.partial && (
           <div className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-medium/30 bg-medium/10 px-3 py-2 text-sm text-text">
@@ -156,6 +197,50 @@ export function RepositoryHeader({ repo, onResume, resuming, onRetried }) {
             <FileCode2 className="size-4" /> Download SARIF (for code-scanning tools)
           </button>
         </div>
+      </Dialog>
+
+      <Dialog open={fixAllOpen} onClose={() => setFixAllOpen(false)} title="Repo-wide Auto-Fix All">
+        {fixAllResult && (
+          <div className="space-y-3">
+            <p className="text-sm text-text">
+              {fixAllResult.files_changed} of {fixAllResult.files_considered} file(s) changed ·{' '}
+              {fixAllResult.total_fixed} fix(es) applied ·{' '}
+              {fixAllResult.total_findings_before} → {fixAllResult.total_findings_after} findings
+            </p>
+            {fixAllResult.per_file.length > 0 && (
+              <div className="max-h-72 overflow-y-auto rounded-md border border-border-lite">
+                <table className="w-full text-xs">
+                  <thead className="bg-panel-2 text-dim">
+                    <tr>
+                      <th className="px-2 py-1 text-left">File</th>
+                      <th className="px-2 py-1 text-right">Fixed</th>
+                      <th className="px-2 py-1 text-right">Before</th>
+                      <th className="px-2 py-1 text-right">After</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fixAllResult.per_file.map((f) => (
+                      <tr key={f.file} className="border-t border-border-lite">
+                        <td className="px-2 py-1 font-mono text-text">{f.file}</td>
+                        <td className="px-2 py-1 text-right">{f.fixed}</td>
+                        <td className="px-2 py-1 text-right">{f.before_findings}</td>
+                        <td className="px-2 py-1 text-right">{f.after_findings}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {fixAllResult.bundle_b64 ? (
+              <Button variant="primary" size="sm" onClick={downloadFixAllBundle}>
+                <Download className="size-4" /> Download patch bundle ({fixAllResult.bundle_filename})
+              </Button>
+            ) : (
+              <p className="text-xs text-dim">No file was changed - nothing to download.</p>
+            )}
+            <div className="fw-neverwritten">{fixAllResult.disclaimer}</div>
+          </div>
+        )}
       </Dialog>
     </Card>
   )

@@ -277,7 +277,13 @@ def _handle_hotspot(message, ctx):
     }
 
 
+_EXPLAIN_ALL_RE = re.compile(r"\b(all|everything)\b", re.I)
+EXPLAIN_ALL_LIST_CAP = 8   # above this: a labeled summary + offer to go one by one, not a wall of text
+
+
 def _handle_explain(message, ctx):
+    if _EXPLAIN_ALL_RE.search(message):
+        return _handle_explain_all(message, ctx)
     args = _target_args(message, ctx)
     r = T.execute_tool("explain_finding", args, ctx)
     if "error" in r:
@@ -288,6 +294,53 @@ def _handle_explain(message, ctx):
         "reply": f"**{r['title']}** — line {r['line']} of `{r['filename']}`\n\n{r['explanation']}\n\n**Fix:** {r['fix_summary']}",
         "agent": "explain",
         "actions": [{"label": "Generate Fix", "type": "open-fix", "payload": {"rule_id": r["rule_id"], "line": r["line"]}}],
+    }
+
+
+def _handle_explain_all(message, ctx):
+    """"explain all the errors" / "explain everything" - previously routed
+    through the SAME single-target path as "explain this one finding"
+    (_target_args with no reference just picks the single highest-priority
+    finding), so a request for "all" silently returned just one
+    explanation. Now iterates every real finding from the loaded report -
+    the same `findings` list `list_findings`/the Issues page use, never a
+    separately-fetched or re-derived list - so there is no risk of this
+    sharing an index bug with anything else (each finding's own dict
+    already carries its own correct line/explanation/fix_summary)."""
+    report = ctx.get("report")
+    if not report:
+        return _no_context_reply()
+    findings = report.get("findings") or []
+    if not findings:
+        return {"reply": f"No findings in the current analysis of `{report.get('filename')}` - nothing to explain.",
+                "agent": "explain", "actions": []}
+
+    n = len(findings)
+    if n > EXPLAIN_ALL_LIST_CAP:
+        order = ["critical", "high", "medium", "low"]
+        by_sev: dict[str, int] = {}
+        for f in findings:
+            by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
+        breakdown = ", ".join(f"{by_sev[s]} {s}" for s in order if by_sev.get(s))
+        first = findings[0]
+        return {
+            "reply": (f"There are **{n} findings** in `{report.get('filename')}` ({breakdown}) "
+                      f"- too many to explain individually in one reply. Reference one directly "
+                      f"(e.g. **\"explain line {first['line']}\"** or a specific rule ID), or use "
+                      f"the Issues page's severity/rule filters to narrow it down, and I'll explain "
+                      f"that one - or the smaller group - in full."),
+            "agent": "explain", "actions": [],
+        }
+
+    sections, actions = [], []
+    for f in findings:
+        sections.append(f"**{f['title']}** ({f['rule_id']}) — line {f['line']}\n"
+                        f"{f.get('explanation', '')}\n*Fix:* {f.get('fix_summary', '')}")
+        actions.append({"label": f"Generate Fix ({f['rule_id']} L{f['line']})",
+                        "type": "open-fix", "payload": {"rule_id": f["rule_id"], "line": f["line"]}})
+    return {
+        "reply": f"**{n} finding(s) in `{report.get('filename')}`:**\n\n" + "\n\n---\n\n".join(sections),
+        "agent": "explain", "actions": actions,
     }
 
 
