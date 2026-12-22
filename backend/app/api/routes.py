@@ -523,12 +523,26 @@ _REPO_FIX_ALL_TIME_BUDGET_PER_FILE = 20.0   # seconds; generous enough for real 
 
 
 @router.post("/repository/{repo_id}/fix-all")
-def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=10, ge=1, le=25)):
+def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=25, ge=1, le=50)):
     """Repo-wide Auto-Fix All (Phase 10 item 4): applies every non-overlapping
     verified fix across every analyzed file in a stored repo scan, re-
     analyzing each touched file and recalculating the repo dashboard's
     totals from the REAL post-fix state - never estimated from pre-fix
     counts.
+
+    max_fixes_per_file bounds total ATTEMPTS (fixed + skipped), not just
+    successful fixes - see _fix_all_for_code's `while len(results) <
+    max_fixes` loop. A file whose first N candidates (by severity/line
+    order) all turn out to have no deterministic repair (NEEDS_REVIEW) or
+    get rejected can exhaust a low budget before the loop ever reaches a
+    candidate further down the list that WOULD verify cleanly - observed
+    live on a real repo: a 34-finding file had 8 genuinely fixable bare-
+    except findings, but they sorted after 10+ SQL-concat/undefined-
+    variable findings with no fixer, so the old default of 10 found zero
+    fixes even though real ones existed. 25 (now the default, same as the
+    existing per-file hard cap) clears that specific case; the per-file
+    time budget below is the actual runaway-cost safety valve, not this
+    count.
 
     Reuses `_fix_all_for_code` (the exact Phase 4 per-file engine fix/all
     already uses) once per file - no new fix logic, only this

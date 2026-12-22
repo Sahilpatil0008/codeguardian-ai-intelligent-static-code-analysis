@@ -313,3 +313,51 @@ def test_repo_fix_all_skips_unsupported_languages_and_error_files(monkeypatch):
     assert r.status_code == 200
     body = r.json()
     assert "readme.md" not in {e["file"] for e in body["per_file"]}
+
+
+def _unfixable_undefined_var(i: int) -> str:
+    """CG-C110 (severity "high") with no plausible near-miss anywhere in
+    the file - _fix_undefined_variable's substring/edit-distance passes
+    both legitimately find nothing, so this is a genuine NEEDS_REVIEW, not
+    a bug in the test fixture. Its "high" severity sorts BEFORE the
+    "medium"-severity bare-except below, matching the real starvation
+    order observed live (CG-S104/CG-C110 ahead of the fixable CG-B201)."""
+    return f"def guard_{i}():\n    return totally_undefined_name_{i}_zz\n"
+
+
+def test_repo_fix_all_default_budget_reaches_a_real_fix_past_many_unfixable_findings(monkeypatch):
+    """Reproduces a real, live-repo-observed starvation bug: a file whose
+    EARLIER findings (by severity/analysis order) all decline with
+    NEEDS_REVIEW ("no deterministic repair for this finding type") used to
+    exhaust the old max_fixes_per_file default of 10 before
+    _fix_all_for_code's loop ever reached a LATER, lower-severity finding
+    that verifies cleanly - reporting "0 of N files changed" even though a
+    real, auto-fixable bug existed in that exact file. Only the ATTEMPT
+    budget (max_fixes_per_file, which bounds fixed+skipped, not just
+    fixed) decides this; the fix is a genuinely fixable `except Exception:
+    pass` placed after 12 genuinely-unfixable undefined-variable findings,
+    using the endpoint's own DEFAULT (no override), exactly how the UI's
+    "Fix All (repo-wide)" button calls it."""
+    body_lines = "".join(_unfixable_undefined_var(i) for i in range(12))
+    code = body_lines + (
+        "def real_bug():\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except Exception:\n"
+        "        pass\n"
+    )
+    files = {"a.py": code}
+    scan = _scan_with_files(monkeypatch, files, owner="repofixall7", repo="demo7")
+    repo_id = scan["stored_id"]
+
+    r = client.post(f"/api/repository/{repo_id}/fix-all")   # no max_fixes_per_file override
+    assert r.status_code == 200
+    body = r.json()
+    entry = body["per_file"][0]
+    assert entry["fixed"] > 0, (
+        "the one genuinely fixable bare `except:` was never reached - "
+        "the default attempt budget is starved by unfixable findings again"
+    )
+    assert entry["after_findings"] < entry["before_findings"]
+    assert body["files_changed"] == 1
+    assert body["total_fixed"] > 0

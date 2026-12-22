@@ -296,7 +296,13 @@ export async function retryFailedFiles(repoId, onEvent, scanId) {
   return final
 }
 
-export async function repositoryFixAll(repoId, maxFixesPerFile = 10) {
+// Matches the backend's own default (routes.py's repository_fix_all) -
+// this bounds total ATTEMPTS, not just successful fixes, so a low value
+// can starve out a real fix sitting behind many NEEDS_REVIEW findings of
+// higher severity (observed live: a file's 8 genuinely fixable bare-except
+// findings sorted after 10+ unfixable ones, so the old default of 10 here
+// found zero fixes in that file even though real ones existed).
+export async function repositoryFixAll(repoId, maxFixesPerFile = 25) {
   const res = await fetch(`${BASE}/api/repository/${repoId}/fix-all?max_fixes_per_file=${maxFixesPerFile}`, {
     method: 'POST',
   })
