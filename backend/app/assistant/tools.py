@@ -204,6 +204,71 @@ def analyze_repository(args: dict, ctx: dict) -> dict:
     }
 
 
+_SORT_KEYS = {"critical", "high", "medium", "low", "total", "security_score"}
+
+
+def list_repository_files(args: dict, ctx: dict) -> dict:
+    """Per-file status across the WHOLE currently loaded repository scan -
+    answers "which files have the most critical issues" honestly, from the
+    same `scan["files"]` list the Repository dashboard itself renders, not
+    a re-derived or estimated one."""
+    repo_id = ctx.get("repo_stored_id")
+    if not repo_id:
+        return {"error": "No repository scan is currently loaded. Scan a repository first."}
+    data = storage.get_repository(repo_id)
+    if data is None:
+        return {"error": "The currently loaded repository scan is no longer available."}
+    files = list(data["scan"].get("files") or [])
+    sort_by = args.get("sort_by") or "critical"
+    if sort_by not in _SORT_KEYS:
+        sort_by = "critical"
+    if sort_by == "security_score":
+        files.sort(key=lambda f: f.get("security_score") if f.get("security_score") is not None else 100)
+    else:
+        files.sort(key=lambda f: -(f.get("counts") or {}).get(sort_by, 0))
+    limit = min(int(args.get("limit") or 10), 50)
+    return {
+        "repository": data["repo"], "total_files": len(files), "sorted_by": sort_by,
+        "files": [
+            {"file": f["file"], "language": f.get("language"), "risk_level": f.get("risk_level"),
+             "security_score": f.get("security_score"), "counts": f.get("counts")}
+            for f in files[:limit]
+        ],
+    }
+
+
+def repository_fix_all(args: dict, ctx: dict) -> dict:
+    """Repo-wide verified Auto-Fix All, optionally scoped to ONE rule (e.g.
+    "fix all the SQL injection issues" -> rule_id="CG-S104") - calls the
+    EXACT same engine the Repository dashboard's own "Fix All (repo-wide)"
+    button uses (api.routes._repository_fix_all_core), never a separate or
+    reimplemented fix path. Common rule_id examples for the model to map a
+    natural-language request onto: CG-S101 eval/exec, CG-S102 pickle
+    deserialization, CG-S104 SQL string concatenation, CG-S106 weak hash,
+    CG-S108 hardcoded secret, CG-B201 bare/swallowed except."""
+    repo_id = ctx.get("repo_stored_id")
+    if not repo_id:
+        return {"error": "No repository scan is currently loaded. Scan a repository first."}
+    rule_filter = {args["rule_id"]} if args.get("rule_id") else None
+    from ..api.routes import _repository_fix_all_core
+    from fastapi import HTTPException
+    try:
+        result = _repository_fix_all_core(repo_id, max_fixes_per_file=25, rule_filter=rule_filter)
+    except HTTPException as e:
+        return {"error": e.detail}
+    changed = [r for r in result["per_file"] if r["fixed"]]
+    return {
+        "files_considered": result["files_considered"], "files_changed": result["files_changed"],
+        "total_fixed": result["total_fixed"],
+        "total_findings_before": result["total_findings_before"],
+        "total_findings_after": result["total_findings_after"],
+        "per_file_changed": [{"file": r["file"], "fixed": r["fixed"],
+                              "before_findings": r["before_findings"], "after_findings": r["after_findings"]}
+                             for r in changed],
+        "rule_filter": args.get("rule_id"),
+    }
+
+
 def run_code(args: dict, ctx: dict) -> dict:
     if not run_code_enabled():
         return {"error": "Code execution is disabled in this deployment (CG_ENABLE_RUN_CODE=false)."}
@@ -239,6 +304,8 @@ TOOL_FUNCS = {
     "apply_fix": apply_fix,
     "analyze_file": analyze_file,
     "analyze_repository": analyze_repository,
+    "list_repository_files": list_repository_files,
+    "repository_fix_all": repository_fix_all,
     "run_code": run_code,
     "open_in_editor": open_in_editor,
 }
@@ -289,6 +356,20 @@ TOOL_SCHEMAS = [
             "url": {"type": "string"}, "max_files": {"type": "integer"},
         }}}},
     {"type": "function", "function": {
+        "name": "list_repository_files",
+        "description": "List files in the currently loaded repository scan with their per-file risk/security score and finding counts, sorted worst-first. Use this to answer 'which files have the most critical issues' or similar per-file ranking questions.",
+        "parameters": {"type": "object", "properties": {
+            "sort_by": {"type": "string", "enum": ["critical", "high", "medium", "low", "total", "security_score"],
+                        "description": "What to rank files by (default: critical count)."},
+            "limit": {"type": "integer"},
+        }}}},
+    {"type": "function", "function": {
+        "name": "repository_fix_all",
+        "description": "Apply every verified, deterministic fix across the currently loaded repository, exactly like the dashboard's 'Fix All (repo-wide)' button. Pass rule_id to scope it to ONE rule only (e.g. 'fix all the SQL injection issues' -> rule_id='CG-S104'); omit it to fix everything fixable across every file.",
+        "parameters": {"type": "object", "properties": {
+            "rule_id": {"type": "string", "description": "Restrict the fix to this one rule id, e.g. CG-S104 for SQL injection, CG-S101 for eval/exec, CG-B201 for bare except."},
+        }}}},
+    {"type": "function", "function": {
         "name": "run_code",
         "description": "Run the currently loaded code in the restricted runner and return stdout/stderr/exit status.",
         "parameters": {"type": "object", "properties": {
@@ -311,7 +392,7 @@ _ANALYZE_SCOPE_TOOLS = {
     "list_findings", "explain_finding", "get_function_risk", "get_scores",
     "generate_fix", "apply_fix", "run_code", "open_in_editor", "analyze_file",
 }
-_REPOSITORY_SCOPE_TOOLS = {"analyze_repository", "analyze_file"}
+_REPOSITORY_SCOPE_TOOLS = {"analyze_repository", "analyze_file", "list_repository_files", "repository_fix_all"}
 
 TOOL_SCHEMAS_BY_SCOPE = {
     "analyze": [s for s in TOOL_SCHEMAS if s["function"]["name"] in _ANALYZE_SCOPE_TOOLS],

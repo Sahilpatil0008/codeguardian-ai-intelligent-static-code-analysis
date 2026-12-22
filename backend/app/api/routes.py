@@ -389,8 +389,16 @@ def fix_verify(req: FixRequest):
 
 
 def _fix_all_for_code(code: str, filename: str, language: str | None, max_fixes: int,
-                      time_budget: float = 150.0) -> dict:
+                      time_budget: float = 150.0, rule_filter: set[str] | None = None) -> dict:
     """Auto-fix every finding that passes verification, for ONE file's code.
+
+    rule_filter (Phase 14): when given, only findings whose rule_id is in
+    this set are even considered candidates - everything else is left
+    untouched, as if it were never a finding at all. Lets the Repository
+    Assistant honor a request like "fix all the SQL injection issues" (rule
+    CG-S104) without touching anything else in the same file/repo. None
+    (the default) preserves the exact original "fix everything fixable"
+    behavior the UI's own Fix All button already relies on.
 
     This is the exact Phase 4 per-file engine, factored out so the
     repo-wide Auto-Fix All (Phase 10 item 4) calls the SAME logic once per
@@ -432,6 +440,8 @@ def _fix_all_for_code(code: str, filename: str, language: str | None, max_fixes:
     for f in report["findings"]:
         if f["type"] not in ("security", "correctness", "bug"):
             continue
+        if rule_filter is not None and f["rule_id"] not in rule_filter:
+            continue
         try:
             ctx = extract_local_context(first_scope_code, f["line"], language or report_language(filename))
             hunk = proposer.propose(first_scope_code, filename, language or report_language(filename), f, ctx)
@@ -466,7 +476,8 @@ def _fix_all_for_code(code: str, filename: str, language: str | None, max_fixes:
         fresh = analyze_code(scope_code, filename, _predictor, language)
         candidates = [f for f in fresh["findings"]
                      if f["type"] in ("security", "correctness", "bug")
-                     and (f["rule_id"], f["line"]) not in attempted]
+                     and (f["rule_id"], f["line"]) not in attempted
+                     and (rule_filter is None or f["rule_id"] in rule_filter)]
         if not candidates:
             break
         f = candidates[0]
@@ -522,8 +533,8 @@ _REPO_FIX_ALL_MAX_FILES = 200          # files worth even attempting, in priorit
 _REPO_FIX_ALL_TIME_BUDGET_PER_FILE = 20.0   # seconds; generous enough for real fixes, bounded so one huge file can't stall the whole repo pass
 
 
-@router.post("/repository/{repo_id}/fix-all")
-def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=25, ge=1, le=50)):
+def _repository_fix_all_core(repo_id: int, max_fixes_per_file: int = 25,
+                              rule_filter: set[str] | None = None) -> dict:
     """Repo-wide Auto-Fix All (Phase 10 item 4): applies every non-overlapping
     verified fix across every analyzed file in a stored repo scan, re-
     analyzing each touched file and recalculating the repo dashboard's
@@ -544,6 +555,11 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=25,
     time budget below is the actual runaway-cost safety valve, not this
     count.
 
+    rule_filter (Phase 14): threaded straight through to _fix_all_for_code -
+    see its own docstring. Used by the Repository Assistant's repository_fix_all
+    tool to scope a fix-all run to one rule (e.g. "fix all the SQL injection
+    issues") instead of every fixable finding in the repo.
+
     Reuses `_fix_all_for_code` (the exact Phase 4 per-file engine fix/all
     already uses) once per file - no new fix logic, only this
     orchestration layer. Each file is re-analyzed FRESH from its own full
@@ -552,6 +568,12 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=25,
     shared/stale index here at all, since every file's fix pass is keyed
     by that file's own path and starts from that file's own fresh
     analysis, independently of every other file.
+
+    Factored out of the HTTP endpoint (a thin wrapper below) so the
+    Assistant's tool can call the exact same logic directly, as a plain
+    function with plain argument values - never through FastAPI's Query()
+    sentinel defaults, which only resolve to real values via dependency
+    injection, not a direct Python call.
 
     Output includes a downloadable zip of unified-diff .diff files (one
     per file that was actually changed), with the same "never written
@@ -594,7 +616,8 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=25,
             language = existing_entries[path]["language"]
             try:
                 result = _fix_all_for_code(original, path, language, max_fixes_per_file,
-                                           time_budget=_REPO_FIX_ALL_TIME_BUDGET_PER_FILE)
+                                           time_budget=_REPO_FIX_ALL_TIME_BUDGET_PER_FILE,
+                                           rule_filter=rule_filter)
             except Exception as e:
                 per_file_results.append({"file": path, "fixed": 0, "skipped": 0,
                                          "before_findings": existing_entries[path]["counts"]["total"],
@@ -709,6 +732,11 @@ def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=25,
         "bundle_filename": f"codeguardian-fixes-repo-{repo_id}.zip" if bundle_b64 else None,
         "disclaimer": "Never written back to any real repository — only this stored scan's content changes.",
     }
+
+
+@router.post("/repository/{repo_id}/fix-all")
+def repository_fix_all(repo_id: int, max_fixes_per_file: int = Query(default=25, ge=1, le=50)):
+    return _repository_fix_all_core(repo_id, max_fixes_per_file)
 
 
 # ------------------------------------------------------------- assistant
