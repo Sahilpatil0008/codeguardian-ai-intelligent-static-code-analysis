@@ -133,7 +133,7 @@ export default function Repository() {
 
       <SecurityExtras secrets={repoReport.secrets} dependencies={repoReport.dependencies} />
 
-      <RepoExplorer repo={repoReport} jumpToPath={jumpToPath} />
+      <RepoExplorer repo={repoReport} jumpToPath={jumpToPath} onRepoUpdate={setRepoReport} />
 
       <CompareDialog open={compareOpen} onClose={() => setCompareOpen(false)} repo={repoReport} />
     </div>

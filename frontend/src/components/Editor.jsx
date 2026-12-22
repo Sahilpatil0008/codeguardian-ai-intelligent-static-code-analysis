@@ -4,6 +4,7 @@ import MonacoReact, { loader } from '@monaco-editor/react'
 import { useThemeContext } from '../shell/ShellContext.jsx'
 import { InlineReviewCard } from './codeviewer/InlineReviewCard.jsx'
 import { FindingsRail } from './codeviewer/FindingsRail.jsx'
+import { registerStaticCompletions } from '../lib/monacoCompletions.js'
 
 /**
  * Monaco code editor (v15+) - virtualized: handles 100k+ lines by rendering
@@ -96,6 +97,7 @@ export default function Editor({
   }
 
   const beforeMount = (monaco) => {
+    registerStaticCompletions(monaco)
     monaco.editor.defineTheme('cg-dark', {
       base: 'vs-dark', inherit: true,
       rules: [
@@ -293,7 +295,8 @@ export default function Editor({
           lineHeight: 20,
           tabSize: 4,
           renderLineHighlight: 'all',
-          quickSuggestions: false,
+          quickSuggestions: { other: true, comments: false, strings: false },
+          wordBasedSuggestions: 'currentDocument',
           occurrencesHighlight: 'off',
           scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
           padding: { top: 8 },

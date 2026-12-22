@@ -32,6 +32,66 @@ export function repoAsReportShape(repo) {
   }
 }
 
+/**
+ * Recomputes the repo-level aggregates (languages, averages, findings
+ * totals, risk level) from a list of per-file entries - a JS mirror of the
+ * backend's `aggregate_file_entries` (github_scan.py) so a client-side
+ * per-file update (on-demand analyze, apply-fix) and a server-side
+ * recompute (retry-failed, repo-wide fix-all) always agree on the formula.
+ * None scores (unparseable files) are excluded from averages rather than
+ * treated as a real 0, same rule as the backend.
+ */
+export function aggregateFileEntries(filesList) {
+  const n = filesList.length
+  const totalFindings = { critical: 0, high: 0, medium: 0, low: 0, total: 0 }
+  const probs = [], scores = [], qualityScores = []
+  const langCounts = {}
+  for (const f of filesList) {
+    const c = f.counts || {}
+    for (const k of Object.keys(totalFindings)) totalFindings[k] += c[k] || 0
+    if (f.security_score != null) scores.push(f.security_score)
+    if (f.bug_probability != null) probs.push(f.bug_probability)
+    if (f.quality != null) qualityScores.push(f.quality)
+    if (f.language) langCounts[f.language] = (langCounts[f.language] || 0) + 1
+  }
+  const avg = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length
+  const languages = {}
+  if (n) {
+    for (const [lang, count] of Object.entries(langCounts).sort((a, b) => b[1] - a[1])) {
+      languages[lang] = Math.round((count / n) * 100) / 100
+    }
+  }
+  return {
+    files_scanned: n,
+    languages,
+    avg_bug_probability: probs.length ? Math.round(avg(probs) * 1000) / 1000 : 0.0,
+    avg_security_score: scores.length ? Math.round(avg(scores)) : 100,
+    avg_quality_score: qualityScores.length ? Math.round(avg(qualityScores)) : 100,
+    findings: totalFindings,
+    risk_level: totalFindings.critical > 0 ? 'CRITICAL'
+      : totalFindings.high > 0 ? 'HIGH'
+      : totalFindings.medium > 0 ? 'MEDIUM' : 'LOW',
+  }
+}
+
+/**
+ * Folds one freshly re-analyzed file (on-demand analyze, or a verified
+ * apply-fix) into a repo-scan object and recomputes every aggregate the
+ * dashboard reads, so the repository-level score/severity totals/coverage
+ * reflect the new per-file state immediately - no manual rescan needed.
+ * `patch` carries the same field names `aggregate_file_entries` reads
+ * (counts, security_score, bug_probability, quality, language, findings).
+ */
+export function mergeFileIntoRepo(repo, filePath, patch) {
+  const files = repo.files || []
+  const idx = files.findIndex((f) => f.file === filePath)
+  const merged = idx === -1
+    ? { file: filePath, ...patch }
+    : { ...files[idx], ...patch, file: filePath }
+  const nextFiles = idx === -1 ? [...files, merged] : files.map((f, i) => (i === idx ? merged : f))
+  return { ...repo, files: nextFiles, ...aggregateFileEntries(nextFiles) }
+}
+
 /** Reshapes analyzed repo files into CodeCity's hotspot-block shape
  * (mode="file") - one real block per analyzed file, never a fabricated one. */
 export function repoFilesToCityBlocks(repo) {

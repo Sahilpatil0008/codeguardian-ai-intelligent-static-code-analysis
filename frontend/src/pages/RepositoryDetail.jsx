@@ -75,7 +75,11 @@ export default function RepositoryDetail() {
             <LanguageBreakdown languages={repo.languages} />
             <RiskyFilesTable files={repo.files} />
             <CodeCity mode="file" hotspots={repoFilesToCityBlocks(repo)} onSelect={(b) => setJumpToPath(b.path)} />
-            <RepoExplorer repo={repoWithId} jumpToPath={jumpToPath} />
+            <RepoExplorer
+              repo={repoWithId}
+              jumpToPath={jumpToPath}
+              onRepoUpdate={(updated) => setData((d) => ({ ...d, scan: updated }))}
+            />
           </>
         )
       })()}

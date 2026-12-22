@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { flattenRepoFindings, repoAsReportShape, repoFilesToCityBlocks } from './repoAggregate.js'
+import { flattenRepoFindings, repoAsReportShape, repoFilesToCityBlocks, aggregateFileEntries, mergeFileIntoRepo } from './repoAggregate.js'
 import { computeSecurityRating, evaluateQualityGate } from './ratings.js'
 
 function repo() {
@@ -57,5 +57,62 @@ describe('repoFilesToCityBlocks', () => {
 
   it('returns an empty array when the repo has no analyzed files', () => {
     expect(repoFilesToCityBlocks({ files: [] })).toEqual([])
+  })
+})
+
+describe('aggregateFileEntries', () => {
+  it('mirrors the backend aggregate_file_entries formula', () => {
+    const agg = aggregateFileEntries([
+      { file: 'a.py', language: 'python', counts: { critical: 0, high: 1, medium: 0, low: 0, total: 1 }, security_score: 60, bug_probability: 0.4, quality: 70 },
+      { file: 'b.py', language: 'python', counts: { critical: 0, high: 0, medium: 0, low: 0, total: 0 }, security_score: 100, bug_probability: 0.1, quality: 95 },
+    ])
+    expect(agg.files_scanned).toBe(2)
+    expect(agg.languages).toEqual({ python: 1 })
+    expect(agg.findings).toEqual({ critical: 0, high: 1, medium: 0, low: 0, total: 1 })
+    expect(agg.risk_level).toBe('HIGH')
+    expect(agg.avg_security_score).toBe(80)
+    expect(agg.avg_quality_score).toBe(83)
+    expect(agg.avg_bug_probability).toBeCloseTo(0.25, 5)
+  })
+
+  it('falls back to LOW risk / full scores for an empty file list', () => {
+    const agg = aggregateFileEntries([])
+    expect(agg).toMatchObject({ files_scanned: 0, languages: {}, avg_security_score: 100, avg_quality_score: 100, avg_bug_probability: 0, risk_level: 'LOW' })
+  })
+})
+
+describe('mergeFileIntoRepo', () => {
+  it('replaces an existing file entry and recomputes every repo-level aggregate', () => {
+    const repo = {
+      risk_level: 'HIGH', avg_quality_score: 70, avg_bug_probability: 0.4, avg_security_score: 60,
+      languages: { python: 1 }, findings: { critical: 0, high: 1, medium: 0, low: 0, total: 1 },
+      files: [{ file: 'bad.py', language: 'python', security_score: 60, quality: 70, bug_probability: 0.4,
+                counts: { critical: 0, high: 1, medium: 0, low: 0, total: 1 },
+                findings: [{ rule_id: 'R1', type: 'security', severity: 'high', line: 1 }] }],
+    }
+    const updated = mergeFileIntoRepo(repo, 'bad.py', {
+      language: 'python', security_score: 100, quality: 95, bug_probability: 0.1,
+      counts: { critical: 0, high: 0, medium: 0, low: 0, total: 0 }, findings: [],
+    })
+    expect(updated.files).toHaveLength(1)
+    expect(updated.files[0].findings).toEqual([])
+    expect(updated.findings).toEqual({ critical: 0, high: 0, medium: 0, low: 0, total: 0 })
+    expect(updated.risk_level).toBe('LOW')
+    expect(updated.avg_security_score).toBe(100)
+    expect(updated.avg_quality_score).toBe(95)
+    // the stale pre-merge repo object is left untouched
+    expect(repo.risk_level).toBe('HIGH')
+  })
+
+  it('appends a newly-analyzed file that was not in repo.files before', () => {
+    const repo = { files: [], languages: {}, findings: { critical: 0, high: 0, medium: 0, low: 0, total: 0 }, risk_level: 'LOW' }
+    const updated = mergeFileIntoRepo(repo, 'new.py', {
+      language: 'python', security_score: 80, quality: 90, bug_probability: 0.2,
+      counts: { critical: 0, high: 0, medium: 1, low: 0, total: 1 }, findings: [{ rule_id: 'R2', type: 'quality', severity: 'medium', line: 3 }],
+    })
+    expect(updated.files).toHaveLength(1)
+    expect(updated.files[0].file).toBe('new.py')
+    expect(updated.findings.total).toBe(1)
+    expect(updated.risk_level).toBe('MEDIUM')
   })
 })

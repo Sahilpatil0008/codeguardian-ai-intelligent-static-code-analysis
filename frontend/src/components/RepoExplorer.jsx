@@ -5,6 +5,7 @@ import FixPanel from './FixPanel.jsx'
 import { Drawer } from './ui/Drawer.jsx'
 import { IssueDetailPane } from './issues/IssueDetailPane.jsx'
 import { windowedRange } from '../lib/virtualizeList.js'
+import { mergeFileIntoRepo } from '../lib/repoAggregate.js'
 
 /* ------------------------------------------------------------------ */
 /* Repository area — rebuilt: collapsible tree, search, classification,*/
@@ -206,7 +207,7 @@ function flattenVisibleRows(tree, expanded, query, matches) {
  * `jumpToPath` (optional): when it changes to a non-null path, that file is
  * opened programmatically - lets the repo-level Code City (click a file
  * block) drive this component without lifting its whole selection state. */
-export function RepoExplorer({ repo, jumpToPath }) {
+export function RepoExplorer({ repo, jumpToPath, onRepoUpdate }) {
   const [selected, setSelected] = useState(null)
   const [content, setContent] = useState(null)
   const [copied, setCopied] = useState(false)
@@ -290,6 +291,7 @@ export function RepoExplorer({ repo, jumpToPath }) {
       }
       setSelected((prev) => ({ ...prev, ...patch }))
       setLiveMeta((m) => ({ ...m, [selected.file]: patch }))
+      onRepoUpdate?.(mergeFileIntoRepo(repo, selected.file, patch))
     } catch (e) {
       setAnalyzeError(normalizeError(e, 'Could not analyze this file.'))
     } finally {
@@ -322,6 +324,7 @@ export function RepoExplorer({ repo, jumpToPath }) {
       }
       setSelected((prev) => ({ ...prev, ...patch }))
       setLiveMeta((m) => ({ ...m, [selected.file]: patch }))
+      onRepoUpdate?.(mergeFileIntoRepo(repo, selected.file, patch))
     } catch { /* patched content is still shown even if the re-analyze call fails */
     } finally {
       setFileStale(false)

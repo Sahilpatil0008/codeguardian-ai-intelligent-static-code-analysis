@@ -701,9 +701,6 @@ textarea.code { caret-color: var(--cyan); }
 .rex-clean { padding: 12px 16px; color: var(--ok); font-size: 12px; border-top: 1px solid var(--border); }
 .rex-note { padding: 14px 16px; color: var(--dim); font-size: 12px; }
 
-/* app grid breathing room */
-.main { padding: 16px 18px 26px; gap: 16px; }
-
 /* override legacy v3 repo layout rules (kept for safety, later layer wins) */
 .repo-explorer { display: block; min-height: 0; }
 .repo-summary { display: none; }
