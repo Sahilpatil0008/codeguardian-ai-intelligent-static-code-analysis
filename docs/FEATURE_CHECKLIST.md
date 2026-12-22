@@ -87,6 +87,8 @@ against live code · **partial** = real but with a disclosed, specific gap ·
 | Optional LLM provider via env, never claimed live when offline | **working** | LLM loop mechanics tested with a mocked provider (no key configured anywhere in the repo, so every real run uses the deterministic path) |
 | Per-message engine badge (`deterministic` vs `llm:<model>`) | **working** | `tests/test_assistant.py`; `ACCEPTANCE_RESULTS.md` check #7 — live `run_code` tool call with real stdout |
 | Run Code from chat | **working** | `ACCEPTANCE_RESULTS.md` check #7 |
+| Local NLP intent classifier (TF-IDF + linear model, not an LLM) replaces the old regex keyword router | **working** | `tests/test_intent_classifier.py`; `app/models/assistant_intent/v1/model_card.md` (86.2% held-out accuracy, 93.3% on genuinely novel phrasing never seen in training) |
+| Low-confidence messages get an explicit "I'm not sure" reply (never a silent wrong guess) | **working** | `tests/test_intent_classifier.py::test_a_clearly_unrelated_message_triggers_the_uncertain_reply_not_a_guess` |
 
 ## UI — pages & shell
 

@@ -15,20 +15,60 @@ Two engines, same tools:
     deterministic engine takes over - there is no partial/degraded LLM
     state, only "used it" or "didn't".
   - Deterministic engine (always available, what every acceptance test
-    below actually exercises): regex intent matching picks ONE tool call,
-    the SAME execute_tool() dispatcher the LLM path uses runs it, and a
-    template formats the reply from the tool's real, structured result -
-    never a number computed outside the tool.
+    below actually exercises): a trained TF-IDF + linear-model intent
+    classifier (Phase 11b, see train_intent_classifier.py - a classical
+    text classifier, NOT an LLM) picks ONE intent and reports its own
+    confidence; below INTENT_CONFIDENCE_THRESHOLD the reply says plainly
+    that it's unsure instead of acting on a shaky guess. Above threshold,
+    the SAME execute_tool() dispatcher the LLM path uses runs the matching
+    tool, and a template formats the reply from the tool's real, structured
+    result - never a number computed outside the tool.
 """
 from __future__ import annotations
 
 import json
+import pickle
 import re
+from pathlib import Path
 
 from . import tools as T
 from ..core.llm_provider import llm_available, llm_chat_with_tools, llm_config
 
 MAX_TOOL_ITERATIONS = 4
+
+# Below this confidence the classifier is routed to _handle_uncertain instead
+# of whatever label happened to score highest - picked from this model's own
+# model_card.md: correctly-routed in-domain messages scored 0.65-0.80+ on the
+# six locked acceptance phrases, while clearly out-of-domain text mostly
+# scored under 0.4 (a closed-set classifier has no true "none of the above"
+# class, so this is a threshold, not a guarantee - see docs/VIVA_NOTES.md).
+INTENT_CONFIDENCE_THRESHOLD = 0.45
+INTENT_MODEL_DIR = Path(__file__).resolve().parent.parent / "models" / "assistant_intent" / "v1"
+
+_intent_model_cache: dict | None = None
+
+
+def _load_intent_model() -> dict:
+    global _intent_model_cache
+    if _intent_model_cache is None:
+        with open(INTENT_MODEL_DIR / "model.pkl", "rb") as fh:
+            _intent_model_cache = pickle.load(fh)
+    return _intent_model_cache
+
+
+def classify_intent(message: str) -> tuple[str, float]:
+    """Classical TF-IDF + linear-model text classifier (trained by
+    train_intent_classifier.py) - NOT an LLM. Returns (intent, confidence).
+    Replaces the old regex `INTENTS` keyword router: same intent taxonomy,
+    same `_HANDLERS` dispatch, just a learned match instead of a hand-written
+    pattern list, so paraphrases/typos/slang the regex never anticipated
+    still route correctly (see model_card.md for held-out accuracy)."""
+    model = _load_intent_model()
+    pipeline = model["pipeline"]
+    probs = pipeline.predict_proba([message])[0]
+    classes = pipeline.classes_
+    best_idx = probs.argmax()
+    return str(classes[best_idx]), float(probs[best_idx])
 
 SYSTEM_PROMPT = (
     "You are the CodeGuardian Assistant. You can only answer using the tools "
@@ -121,42 +161,20 @@ def _run_llm(message: str, ctx: dict) -> dict | None:
 
 # ------------------------------------------------------------- deterministic engine
 
-# Ordered first-match-wins, mirroring the priority reasoning the original
-# intent router used (specificity beats generic catch-alls) plus three new
-# intents this phase's tools make possible: an explicit "explain" command,
-# a dedicated "critical findings" query, and "apply the fix" as distinct
-# from "generate the fix".
-INTENTS = [
-    ("cwedetail", r"\bcwe[- ]?(\d+)"),
-    ("whyrejected", r"(why|what).*(rejected|failed)|previous fix"),
-    ("beginner", r"beginner|simply|simple terms|like i am"),
-    ("conceptprob", r"what (does|is|do).*(bug probability|defect probability|probability mean|p\(defect\)|p\(bug\))"),
-    ("explain", r"\bexplain\b"),
-    ("critical_findings", r"\bcritical\b.{0,30}(vuln|finding|issue|bug)"),
-    ("verify", r"\b(verify|verified|safe to apply)"),
-    ("apply_fix", r"\bapply\b.{0,20}\bfix\b|\bfix\b.{0,20}\bapply\b"),
-    ("repair", r"\b(fix|repair|patch|solve|correct)"),
-    ("run_code", r"\b(run|execute)\b"),
-    ("runtime", r"\b(crash|crashed|traceback|zerodivision|nameerror)"),
-    ("hotspot", r"\b(riskiest|hottest|hotspot|worst function|risky function)"),
-    ("repository", r"\b(repo|repository|github|scan)"),
-    ("risk", r"\b(score|why|risky|risk|probab|quality|health|low)"),
-    ("whatiswrong", r"(what('s| is)? wrong|problems? in (this|my) code|issues? in (this|my) code|overview)"),
-    ("security", r"\b(sql|injection|xss|vuln|exploit|eval|pickle|overflow|cwe|secret|password|attack)"),
-    ("explain", r"\b(what is|meaning|describe|detail)\b"),
-]
-
-
 def _route(message: str) -> str:
-    m = message.lower()
-    for intent, pattern in INTENTS:
-        if re.search(pattern, m):
-            return intent
-    return "help"
+    """Best-scoring intent from the ML classifier, regardless of confidence -
+    kept as its own function (rather than inlined into _run_deterministic)
+    because it is the unit under test for routing-priority correctness;
+    the confidence GATE that decides whether to actually trust this label
+    lives in _run_deterministic, not here."""
+    intent, _confidence = classify_intent(message)
+    return intent
 
 
 def _run_deterministic(message: str, ctx: dict) -> dict:
-    intent = _route(message)
+    intent, confidence = classify_intent(message)
+    if confidence < INTENT_CONFIDENCE_THRESHOLD:
+        return _handle_uncertain(message, ctx)
     handler = _HANDLERS.get(intent, _handle_help)
     return handler(message, ctx)
 
@@ -520,6 +538,26 @@ def _handle_conceptprob(message, ctx):
                   "function can have a LOW bug probability and vice versa — they're deliberately kept "
                   "separate), not a guarantee a bug exists, and not comparable across languages." + extra),
         "agent": "concept", "actions": [],
+    }
+
+
+def _handle_uncertain(message, ctx):
+    """The classifier's top intent scored below INTENT_CONFIDENCE_THRESHOLD -
+    plainly say so instead of silently acting on a low-confidence guess
+    (which would look confident while likely being wrong). Lists the kinds
+    of questions this assistant actually answers so the user can rephrase,
+    same catalogue _handle_help gives, but led with an explicit hedge so the
+    two are never confused for each other in a transcript."""
+    return {
+        "reply": ("I'm not sure what you're asking — I didn't match that to anything I can act on "
+                  "confidently, so here's what I can actually help with instead of guessing:\n\n"
+                  "• *\"Find all critical vulnerabilities\"* / *\"What's wrong with my code\"*\n"
+                  "• *\"Why is my security score low?\"* / *\"Show risky functions\"*\n"
+                  "• *\"Explain this vulnerability\"* / *\"Explain CWE-89\"*\n"
+                  "• *\"Fix the highest priority issue\"* / *\"Apply the fix\"* / *\"Is this fix safe?\"*\n"
+                  "• *\"Run the code\"* / *\"Scan this GitHub repo\"*\n\n"
+                  "Analyze some code first if you haven't, then try rephrasing your question along those lines."),
+        "agent": "uncertain", "actions": [],
     }
 
 
