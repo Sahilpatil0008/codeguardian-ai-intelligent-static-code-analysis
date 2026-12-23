@@ -35,7 +35,16 @@ from pathlib import Path
 from . import tools as T
 from ..core.llm_provider import llm_available, llm_chat_with_tools, llm_config
 
-MAX_TOOL_ITERATIONS = 4
+# Raised 4 -> 8 after a live, user-reported fallback ("can solve all bugs
+# from code" silently dropped to the deterministic engine). 6 empirical
+# trials of that exact message at the old budget of 4 found 0/6 actually
+# exceeding it (2-39s each, all genuinely finishing in well under 4 tool
+# calls) - the original failure could not be forced to reproduce, so this
+# is deliberately a headroom increase, not a fix proven against a repro.
+# Doubling only costs more worst-case latency in the rare case a chain
+# WOULD have been cut off anyway (bounded, never unbounded/hung); it costs
+# nothing in the common case, which already resolves in 1-3 iterations.
+MAX_TOOL_ITERATIONS = 8
 
 # Below this confidence the classifier is routed to _handle_uncertain instead
 # of whatever label happened to score highest - picked from this model's own
