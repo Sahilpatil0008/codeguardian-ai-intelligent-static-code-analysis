@@ -664,12 +664,165 @@ def _find_single_extra_closing_bracket(lines):
     return None   # either balanced, or only unclosed openers (a missing closer - not handled)
 
 
-def _fix_syntax_error(lines, line, snippet, rule_id, language):
+MIN_KEYWORD_LEN = 4   # below this, edit-distance-1/2 matches are too risky
+                      # (e.g. "id" is distance-1 from "if" - a real variable
+                      # name, not a typo) to ever auto-correct confidently
+
+import keyword as _pykeyword
+
+_C_KEYWORDS = {
+    "auto", "break", "case", "char", "const", "continue", "default", "do",
+    "double", "else", "enum", "extern", "float", "for", "goto", "if",
+    "inline", "int", "long", "register", "restrict", "return", "short",
+    "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+    "unsigned", "void", "volatile", "while",
+}
+_CPP_ONLY_KEYWORDS = {
+    "class", "namespace", "template", "typename", "public", "private",
+    "protected", "virtual", "override", "final", "delete", "new", "try",
+    "catch", "throw", "this", "friend", "operator", "explicit", "mutable",
+    "using", "nullptr", "true", "false", "bool", "const_cast", "static_cast",
+    "dynamic_cast", "reinterpret_cast", "typeid", "export", "constexpr",
+    "decltype", "noexcept", "static_assert", "thread_local", "alignas",
+    "alignof", "wchar_t",
+}
+_JS_KEYWORDS = {
+    "break", "case", "catch", "class", "const", "continue", "debugger",
+    "default", "delete", "do", "else", "export", "extends", "finally",
+    "for", "function", "if", "import", "in", "instanceof", "new", "return",
+    "super", "switch", "this", "throw", "try", "typeof", "var", "void",
+    "while", "with", "yield", "let", "enum", "null", "true", "false",
+}
+
+RESERVED_KEYWORDS = {
+    "python": set(_pykeyword.kwlist),
+    "javascript": _JS_KEYWORDS,
+    "c": _C_KEYWORDS,
+    "cpp": _C_KEYWORDS | _CPP_ONLY_KEYWORDS,
+}
+
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_KEYWORD_TYPO_WINDOW = 10   # lines to look back from the reported error line
+
+
+def _edit_distance(a: str, b: str) -> int:
+    """Restricted (OSA) edit distance: insert/delete/substitute cost 1 each,
+    PLUS swapping two ADJACENT characters also costs 1 - the single most
+    common human typo pattern (e.g. "calss" -> "class"). Plain Levenshtein
+    scores that swap as 2 separate substitutions, which ties it with
+    totally unrelated keywords at the same nominal distance ("calss" is
+    also Levenshtein-2 from "pass" and "False") and gets it rejected as
+    ambiguous - Damerau's transposition rule breaks that tie correctly by
+    recognizing the swap as what it actually is, not pretending it's two
+    independent coincidental substitutions."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    d = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        d[i][0] = i
+    for j in range(lb + 1):
+        d[0][j] = j
+    for i in range(1, la + 1):
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            d[i][j] = min(
+                d[i - 1][j] + 1,          # deletion
+                d[i][j - 1] + 1,          # insertion
+                d[i - 1][j - 1] + cost,   # substitution
+            )
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)   # adjacent transposition
+    return d[la][lb]
+
+
+def _fix_keyword_typo(lines, line, snippet, rule_id, language):
+    """Scoped to exactly one case: the token at a parse-error site is a
+    near-miss (edit-distance 1-2) of exactly one real reserved keyword for
+    this language, in a plausible typo position. Error-recovery parsers
+    often report the error LINE downstream of the actual mistake (tree-
+    sitter's cascading recovery, not just CPython) - e.g. `clas Foo {\\npublic:\\n...`
+    gets flagged several lines into the body, not at `clas` itself - so this
+    searches a BOUNDED backward window (not the whole file, and never
+    forward past the reported line, since cascades only ever go downstream
+    of the real mistake) for the single best unambiguous candidate.
+
+    Deliberately conservative, not exhaustive: keywords/tokens under
+    MIN_KEYWORD_LEN chars are skipped entirely (too many short, legitimate
+    identifiers sit at edit-distance 1 from "if"/"do"/"in"/"new"/"for" to
+    ever guess confidently), and if two DIFFERENT tokens in the window tie
+    for the best (lowest) edit distance, this returns None rather than pick
+    one arbitrarily. The real safety net is downstream, not this function's
+    caution: generate_and_verify() re-parses the patched result and only
+    ever offers the fix if it now parses cleanly with no new high/critical
+    finding - a wrong guess here just falls back to manual review, never a
+    false 'fixed'."""
+    keywords = {kw for kw in RESERVED_KEYWORDS.get(language, set()) if len(kw) >= MIN_KEYWORD_LEN}
+    if not keywords:
+        return None
+
+    start = max(0, line - _KEYWORD_TYPO_WINDOW)
+    end = min(len(lines), line)   # 1-based `line` is inclusive; never scan forward past it
+    best = None   # (distance, line_idx, match_start, match_end, token, candidate_kw)
+    ambiguous = False   # a second, equally-good but DIFFERENT candidate exists in the window
+
+    # ONLY the first identifier-like token on each line (after leading
+    # whitespace) - a declaration/statement keyword (class, def, return,
+    # import, public, namespace, function, ...) overwhelmingly starts its
+    # own line in idiomatically-formatted code, and every real typo this
+    # was built for (clas/retrun/pulic/improt/fucntion/calss) is exactly
+    # that shape. Scanning every identifier on the line instead (an
+    # earlier version of this function did) is NOT "a position where that
+    # keyword is syntactically expected" - it found "range" inside
+    # "range(10)" sitting at edit-distance 2 from the real keyword "raise"
+    # and confidently "corrected" an unrelated builtin name that was never
+    # the actual problem. One token per line, at the one position this is
+    # actually safe to check, closes that.
+    for idx in range(start, end):
+        text = lines[idx]
+        stripped = text.lstrip()
+        lead = len(text) - len(stripped)
+        m = _IDENT_RE.match(stripped)
+        if m is None:
+            continue
+        token = m.group(0)
+        if len(token) < MIN_KEYWORD_LEN or token in keywords:
+            continue
+        close = [(kw, _edit_distance(token, kw)) for kw in keywords
+                 if abs(len(kw) - len(token)) <= 2]
+        close = [(kw, d) for kw, d in close if 1 <= d <= 2]
+        if not close:
+            continue
+        min_d = min(d for _, d in close)
+        tied = [kw for kw, d in close if d == min_d]
+        if len(tied) != 1:
+            continue   # ambiguous which keyword was meant - don't guess
+        candidate = (min_d, idx, lead + m.start(), lead + m.end(), token, tied[0])
+        if best is None or candidate[0] < best[0]:
+            best = candidate
+            ambiguous = False
+        elif candidate[0] == best[0]:
+            ambiguous = True
+
+    if best is None or ambiguous:
+        return None
+    _, idx, mstart, mend, token, candidate_kw = best
+    target = lines[idx]
+    new_line = target[:mstart] + candidate_kw + target[mend:]
+    if new_line == target:
+        return None
+    return Patch(rule_id, idx + 1, f"Fix likely typo: '{token}' -> '{candidate_kw}'",
+                 [(idx + 1, idx + 1, [new_line])])
+
+
+def _fix_syntax_error(lines, line, snippet, rule_id, language, keyword_language=None):
     """Bounded deterministic syntax-error repair - ONLY these exact,
     unambiguous patterns, nothing else:
       * Python: missing ':' at the end of an if/elif/else/for/while/def/
         class header line.
       * JS/C: missing ';' at the end of a simple statement.
+      * A near-miss reserved-keyword typo (e.g. "clas"/"retrun"/"improt") -
+        see _fix_keyword_typo.
       * A single stray extra closing bracket/parenthesis anywhere in the
         file (any language).
     `language` is bound explicitly per-registry (see PY_FIXES/JS_FIXES/
@@ -680,7 +833,12 @@ def _fix_syntax_error(lines, line, snippet, rule_id, language):
     returns None (manual review) - never a best-effort guess. The
     verify-then-offer pipeline is still the real safety net: a patch is
     only ever reported fixed if the result actually re-parses AND the
-    syntax finding is confirmed gone."""
+    syntax finding is confirmed gone.
+
+    `keyword_language` lets the cpp wrapper reuse `language="c"`'s
+    structural checks (identical C-style semicolon rules) while still
+    using cpp's own, LARGER keyword set (class/namespace/template/...) for
+    typo-matching - defaults to `language` when not given."""
     idx = line - 1
     if 0 <= idx < len(lines):
         target = lines[idx]
@@ -714,6 +872,11 @@ def _fix_syntax_error(lines, line, snippet, rule_id, language):
                     return Patch(rule_id, line, "Add the missing ';' at the end of the statement",
                                  [(line, line, [new_line])])
 
+    # ---- a near-miss reserved-keyword typo (bounded backward window) ----
+    typo_fix = _fix_keyword_typo(lines, line, snippet, rule_id, keyword_language or language)
+    if typo_fix is not None:
+        return typo_fix
+
     # ---- a single stray extra closing bracket anywhere in the file (any language) ----
     extra = _find_single_extra_closing_bracket(lines)
     if extra is not None:
@@ -736,6 +899,13 @@ def _fix_syntax_error_js(lines, line, snippet, rule_id):
 
 def _fix_syntax_error_c(lines, line, snippet, rule_id):
     return _fix_syntax_error(lines, line, snippet, rule_id, "c")
+
+
+def _fix_syntax_error_cpp(lines, line, snippet, rule_id):
+    # language="c" for the structural (semicolon) check - identical C-style
+    # rules apply - but keyword_language="cpp" so typo-matching uses cpp's
+    # LARGER keyword set (class/namespace/template/public/...), not just C's.
+    return _fix_syntax_error(lines, line, snippet, rule_id, "c", keyword_language="cpp")
 
 
 PY_FIXES = {
@@ -775,21 +945,21 @@ C_FIXES = {
     "C-B203": _fix_c_unchecked_malloc,
     "syntax-error": _fix_syntax_error_c,
 }
+# cpp reuses every C_FIXES entry verbatim (rules_cpp.py runs rules_c.py's
+# checks verbatim on a .cpp file, so the same strcpy/gets/system()/
+# unchecked-malloc patches apply identically) EXCEPT "syntax-error": that
+# one needs cpp's own, LARGER keyword set (class/namespace/template/...)
+# for typo-matching, not just C's - see _fix_syntax_error_cpp.
+CPP_FIXES = {**C_FIXES, "syntax-error": _fix_syntax_error_cpp}
 
 
 def generate_patch(code: str, language: str, finding: dict) -> Patch | None:
     """Attempt a minimal deterministic patch for one finding. None = no safe fix."""
-    # cpp reuses C_FIXES, not a separate registry: rules_cpp.py runs every
-    # rules_c.py check verbatim on C-style code inside a .cpp file (strcpy,
-    # gets, sprintf, system() injection, unchecked malloc - all plain
-    # text/regex patches with no C-only assumption baked in), so the exact
-    # same fixer that patches a .c file applies identically to a .cpp file
-    # with the same pattern. The 5 CPP-only rules (CPP-B301..CPP-B305 -
-    # memory leak/destructor, catch-by-value, iterator invalidation) have
-    # NO entry here and stay manual-review-only - genuinely harder
-    # (class/RAII/exception-aware patches), deliberately out of scope for
-    # now, not silently promised.
-    registry = {"python": PY_FIXES, "javascript": JS_FIXES, "c": C_FIXES, "cpp": C_FIXES}.get(language, {})
+    # The 5 CPP-only rules (CPP-B301..CPP-B305 - memory leak/destructor,
+    # catch-by-value, iterator invalidation) have NO entry in CPP_FIXES and
+    # stay manual-review-only - genuinely harder (class/RAII/exception-aware
+    # patches), deliberately out of scope for now, not silently promised.
+    registry = {"python": PY_FIXES, "javascript": JS_FIXES, "c": C_FIXES, "cpp": CPP_FIXES}.get(language, {})
     fn = registry.get(finding["rule_id"])
     if fn is None:
         return None
