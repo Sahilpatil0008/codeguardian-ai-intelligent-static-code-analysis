@@ -38,4 +38,27 @@ describe('suggestLanguageMismatch (Phase 10 item 6)', () => {
     const code = "#include <stdio.h>\n\nint main() {\n    printf(\"hi\");\n    return 0;\n}\n"
     expect(suggestLanguageMismatch(code, 'python')).toBe('c')
   })
+
+  it('does not misfire "looks like C" on a real C++ file already set to cpp', () => {
+    const code = [
+      '#include <iostream>',
+      '#include <vector>',
+      'class Session {',
+      'public:',
+      '    Session(int size) { buffer_ = new char[size]; }',
+      'private:',
+      '    char *buffer_;',
+      '};',
+      'int main() {',
+      '    std::cout << "hi" << std::endl;',
+      '    return 0;',
+      '}',
+    ].join('\n')
+    expect(suggestLanguageMismatch(code, 'cpp')).toBeNull()
+  })
+
+  it('suggests cpp (not c) when C++-looking code is pasted with python selected', () => {
+    const code = "#include <iostream>\nclass Foo {\npublic:\n    void bar() { std::cout << 1; }\n};\n"
+    expect(suggestLanguageMismatch(code, 'python')).toBe('cpp')
+  })
 })

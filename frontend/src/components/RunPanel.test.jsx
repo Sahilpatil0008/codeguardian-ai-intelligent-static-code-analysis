@@ -35,7 +35,7 @@ describe('RunPanel - P0 bug #1 (inline Run Code panel, Program Input)', () => {
     fireEvent.click(screen.getByText('▶ Run Code'))
 
     await waitFor(() => expect(runCodeMock).toHaveBeenCalled())
-    expect(runCodeMock).toHaveBeenCalledWith(SQRT_CODE, 5, '7')
+    expect(runCodeMock).toHaveBeenCalledWith(SQRT_CODE, 5, '7', 'python')
 
     await waitFor(() => expect(screen.getByText(/EXECUTION SUCCESS/)).toBeInTheDocument())
     const out = screen.getByText((_, el) => el?.className === 'run-out')
@@ -82,6 +82,46 @@ describe('RunPanel - P0 bug #1 (inline Run Code panel, Program Input)', () => {
     fireEvent.click(screen.getByText('▶ Run Code'))
     await waitFor(() => expect(screen.getByText(/EXECUTION SUCCESS/)).toBeInTheDocument())
     expect(screen.queryByText(/^Collapsed/)).not.toBeInTheDocument()
+  })
+})
+
+describe('RunPanel - Phase 15 C/C++ compile-then-execute', () => {
+  it('sends language="cpp" and enables Run Code for a .cpp file', async () => {
+    runCodeMock.mockResolvedValue({
+      status: 'success', ok: true, stdout: 'hi from cpp\n', stderr: '', exit_code: 0,
+      execution_time: 0.1, memory_mb: 3, language: 'cpp', stage: 'run',
+    })
+    const cppCode = '#include <iostream>\nint main(){ std::cout << "hi from cpp\\n"; }'
+    render(<RunPanel code={cppCode} filename="thing.cpp" />)
+
+    const runBtn = screen.getByText('▶ Run Code')
+    expect(runBtn).not.toBeDisabled()
+    fireEvent.click(runBtn)
+
+    await waitFor(() => expect(runCodeMock).toHaveBeenCalled())
+    expect(runCodeMock).toHaveBeenCalledWith(cppCode, 5, null, 'cpp')
+    await waitFor(() => expect(screen.getByText(/EXECUTION SUCCESS/)).toBeInTheDocument())
+  })
+
+  it('shows a distinct COMPILE ERROR status with the compiler diagnostic, not a generic runtime error', async () => {
+    runCodeMock.mockResolvedValue({
+      status: 'compile_error', ok: false, stage: 'compile',
+      stdout: '', stderr: "main.c:1:22: error: expected expression\n1 error generated.",
+      exit_code: 1, execution_time: 0.05, memory_mb: 0, language: 'c',
+      reasons: ['Compilation failed - see the compiler output below.'],
+    })
+    render(<RunPanel code="int main(){ int x = ; }" filename="thing.c" />)
+    fireEvent.click(screen.getByText('▶ Run Code'))
+
+    await waitFor(() => expect(screen.getByText(/COMPILE ERROR/)).toBeInTheDocument())
+    expect(screen.getByText(/rejected this code before it ever ran/)).toBeInTheDocument()
+    expect(screen.getByText(/expected expression/)).toBeInTheDocument()
+  })
+
+  it('disables Run Code for a language with no runner (e.g. JavaScript)', () => {
+    render(<RunPanel code="console.log(1)" filename="thing.js" />)
+    expect(screen.getByText('▶ Run Code')).toBeDisabled()
+    expect(screen.getByText(/Python, C and C\+\+ only/)).toBeInTheDocument()
   })
 })
 

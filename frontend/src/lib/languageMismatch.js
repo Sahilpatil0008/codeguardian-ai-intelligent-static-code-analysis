@@ -34,7 +34,23 @@ const C_LINE_SIGNS = [
   /^\s*[\w ]+\*?\s*\w+\s*\([^)]*\)\s*\{\s*$/,
 ]
 
-const SIGNS = { javascript: JS_LINE_SIGNS, python: PY_LINE_SIGNS, c: C_LINE_SIGNS }
+// C++-only markers (class/namespace/template/access specifiers/std::/catch)
+// that plain C code never produces - checked ahead of C_LINE_SIGNS (which
+// also matches #include/int main() lines common to BOTH languages) so a
+// real C++ file doesn't get misdetected as "c" just because it also has a
+// main() and some #includes.
+const CPP_LINE_SIGNS = [
+  /^\s*class\s+\w+/,
+  /^\s*namespace\s+\w+/,
+  /^\s*template\s*</,
+  /^\s*(public|private|protected)\s*:\s*$/,
+  /\bstd::/,
+  /^\s*catch\s*\(/,
+  /\b(cout|cin)\s*(<<|>>)/,
+  /^\s*#include\s*<(iostream|vector|string|map|memory|algorithm)>/,
+]
+
+const SIGNS = { cpp: CPP_LINE_SIGNS, javascript: JS_LINE_SIGNS, python: PY_LINE_SIGNS, c: C_LINE_SIGNS }
 
 /** Scores each candidate language against the first ~40 non-blank lines
  * and returns the best-scoring one, or null if nothing matched at all
@@ -42,7 +58,7 @@ const SIGNS = { javascript: JS_LINE_SIGNS, python: PY_LINE_SIGNS, c: C_LINE_SIGN
 export function detectLikelyLanguage(code) {
   if (!code) return null
   const lines = code.split('\n').slice(0, 40).filter((l) => l.trim())
-  const scores = { javascript: 0, python: 0, c: 0 }
+  const scores = { cpp: 0, javascript: 0, python: 0, c: 0 }
   for (const line of lines) {
     for (const [lang, patterns] of Object.entries(SIGNS)) {
       if (patterns.some((re) => re.test(line))) scores[lang] += 1

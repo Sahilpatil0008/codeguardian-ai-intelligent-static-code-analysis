@@ -48,7 +48,7 @@ def analyze_code(
     language: str | None = None,
 ) -> dict:
     """Analyze one source string. Language is auto-detected from `filename`."""
-    pack = PACKS.get(language or "", None) or detect_language(filename)
+    pack = PACKS.get(language or "", None) or detect_language(filename, code)
     predictor = predictor or Predictor()
 
     result = parse_code(code) if pack.name == "python" else pack.parse(code)
@@ -134,6 +134,23 @@ def analyze_code(
     else:
         metrics = generic_metrics(result, pack)
         span_of = {}
+        # cpp deliberately NEVER sets c_model_used=True, even though the C
+        # model is loaded and extract_c_function_features() can run on a real
+        # C++ function without crashing (Phase 15 experiment, both verified).
+        # The model stays blind to C++'s actual risk idioms - UNSAFE_CALLS/
+        # MEMORY_CALLS in feature_extractor_c.py are C API names
+        # (malloc/strcpy/...); `new`/`delete` are keyword expressions, not
+        # call_expression nodes, so they never populate those features at
+        # all - and DiverseVul's C-training filter (prepare_diversevul.py)
+        # excludes anything with real class/template syntax, so the model
+        # never saw this distribution during training either. Measured
+        # output on real C++ (classes, new/delete, range-for) was bounded
+        # and non-crashing but compressed into a narrow low range regardless
+        # of the function's actual C++-specific risk - not garbage, but not
+        # informative, so C++ stays on the same labelled heuristic path as
+        # every other language with no trained model (generic_hotspots
+        # below), never the real C test metrics under a fake-confident
+        # C++ number.
         c_model_used = pack.name == "c" and predictor.c_available
         hotspots = (c_hotspots(result, predictor.predict_c_function) if c_model_used
                    else generic_hotspots(result, pack))

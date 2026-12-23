@@ -12,6 +12,7 @@ Languages are auto-detected from the filename extension.
 """
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -158,19 +159,43 @@ PACKS["cpp"] = LanguagePack(
     extensions={".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".ipp"},
     functions={"function_definition", "function_declaration", "method_declaration"},
     classes={"class_specifier", "struct_specifier"},
-    loops={"for_statement", "while_statement", "do_statement", "range_based_for_statement"},
+    # "for_range_loop" (range-based `for (auto& x : v)`) is the REAL
+    # tree-sitter-cpp node type - "range_based_for_statement" (the original
+    # guess here) does not exist in this grammar and matched nothing, so
+    # every range-based for loop was silently invisible to complexity/hotspot
+    # counting. Confirmed empirically by parsing a real range-based for loop
+    # and reading the node type off the tree, not guessed from the C# grammar
+    # or similar-sounding tree-sitter projects.
+    loops={"for_statement", "while_statement", "do_statement", "for_range_loop"},
     branches={"if_statement", "conditional_expression", "case_statement"},
     try_types={"try_statement"}, except_types={"catch_clause"},
     returns={"return_statement"}, imports={"preproc_include"},
     strings={"string_literal", "raw_string_literal"}, integers={"number_literal"},
     booleans={"true", "false"}, pass_types={},
     calls={"call_expression"},
-    rule_module="app.analysis.rules_c",
+    # rules_cpp.py runs every rules_c.py check PLUS C++-idiomatic ones
+    # (new/delete mismatches, raw owning pointers, catch-by-value, iterator
+    # invalidation) - see that module's docstring.
+    rule_module="app.analysis.rules_cpp",
 )
 
 
-def detect_language(filename: str) -> LanguagePack:
+_CPP_CONTENT_HINTS = re.compile(
+    r"\bclass\s+\w|\bnamespace\s+\w|\btemplate\s*<|\bpublic\s*:|\bprivate\s*:|"
+    r"\bprotected\s*:|\busing\s+namespace\b|\bstd::|\bcatch\s*\(|\bnew\s+\w|"
+    r"\boverride\b|\bconstexpr\b|#include\s*<(?:iostream|vector|string|map|memory)>"
+)
+
+
+def detect_language(filename: str, content: str | None = None) -> LanguagePack:
     fname = (filename or "").lower()
+    # ".h" is genuinely ambiguous between C and C++ (C++ headers commonly use
+    # it too) - a plain extension map can't tell them apart, so when the
+    # caller has the source text, sniff for unambiguous C++-only syntax
+    # (classes, namespaces, templates, std::, catch(), ...) before falling
+    # back to the extension table, which treats a bare ".h" as C.
+    if fname.endswith(".h") and content and _CPP_CONTENT_HINTS.search(content):
+        return PACKS["cpp"]
     for pack in PACKS.values():
         if any(fname.endswith(ext) for ext in pack.extensions):
             return pack

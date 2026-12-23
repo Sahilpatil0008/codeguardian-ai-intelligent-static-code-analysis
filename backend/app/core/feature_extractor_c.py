@@ -70,8 +70,18 @@ def _count_params(fn_node: Node) -> int:
     return sum(1 for c in params.children if c.type == "parameter_declaration")
 
 
-def extract_c_function_features(fn_node: Node, source: bytes) -> dict:
-    """Feature vector for one `function_definition` node - single walk."""
+def extract_c_function_features(fn_node: Node, source: bytes, pack=_C) -> dict:
+    """Feature vector for one `function_definition` node - single walk.
+
+    `pack` defaults to C's own node-type sets (branches/loops/returns) so
+    every existing call site (training on DiverseVul C snippets, C inference)
+    is unaffected. Pass PACKS["cpp"] to extract from a REAL C++ function
+    instead - the generic counters below (call_expression, binary_expression,
+    assignment_expression, cast_expression, ...) use node type names that are
+    identical in both grammars, but C's branches/loops/returns sets lack
+    `for_range_loop` and the try/catch node types, so without this a C++
+    function's complexity/n_branches/n_loops/n_returns would silently
+    undercount range-based for loops."""
     n_bool_ops = n_compares = n_assignments = n_casts = n_goto = n_sizeof = 0
     unsafe_calls = memory_calls = 0
     ident_lengths: list[int] = []
@@ -138,8 +148,8 @@ def extract_c_function_features(fn_node: Node, source: bytes) -> dict:
         return sum(counts.get(t, 0) for t in types)
 
     n_idents = len(ident_lengths)
-    n_branches = c(*_C.branches)
-    n_loops = c(*_C.loops)
+    n_branches = c(*pack.branches)
+    n_loops = c(*pack.loops)
     complexity = 1 + n_branches + n_loops + n_bool_ops
 
     return {
@@ -148,13 +158,13 @@ def extract_c_function_features(fn_node: Node, source: bytes) -> dict:
         "complexity": complexity,
         "n_branches": n_branches,
         "n_loops": n_loops,
-        "n_returns": c(*_C.returns),
+        "n_returns": c(*pack.returns),
         "n_calls": c("call_expression"),
         "n_bool_ops": n_bool_ops,
         "n_compares": n_compares,
         "n_assignments": n_assignments,
-        "n_strings": c(*_C.strings),
-        "n_literals": c(*_C.integers, *_C.booleans, *_C.strings),
+        "n_strings": c(*pack.strings),
+        "n_literals": c(*pack.integers, *pack.booleans, *pack.strings),
         "n_pointer_derefs": c(*POINTER_TYPES),
         "n_subscript": c(*SUBSCRIPT_TYPES),
         "n_casts": n_casts,

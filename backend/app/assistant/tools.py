@@ -8,7 +8,7 @@ execution. A tool either:
   - reads from the CURRENT analysis context (report/code/filename) passed in
     on every turn, or
   - calls the same real function routes.py calls for the equivalent HTTP
-    endpoint (generate_and_verify, scan_repository, run_isolated, ...).
+    endpoint (generate_and_verify, scan_repository, runner.run_code, ...).
 
 Every tool returns a plain dict. On anything it cannot honestly answer (no
 analysis loaded, finding not found, file not in context) it returns
@@ -25,8 +25,9 @@ from ..analysis.pipeline import analyze_code
 from ..analysis.verify_fix import generate_and_verify
 from ..core.quality import compute_quality
 from ..core.risk import overall_risk
+from ..core.languages import detect_language
 from ..api import github_scan as gs
-from ..api.runner import run_isolated
+from ..api.runner import compilers_available, run_code as run_code_dispatch
 from ..core.middleware import run_code_enabled
 
 MAX_LISTED_FINDINGS = 20
@@ -275,9 +276,16 @@ def run_code(args: dict, ctx: dict) -> dict:
     code = ctx.get("code")
     if not code:
         return {"error": "No code is currently loaded to run."}
+    language = detect_language(ctx.get("filename") or "snippet.py", code).name
+    if language not in ("python", "c", "cpp"):
+        return {"error": f"Run Code does not support {language} yet."}
+    if language in ("c", "cpp") and not compilers_available().get(language):
+        compiler = "gcc" if language == "c" else "g++"
+        return {"error": f"{compiler} is not installed on this server - {language.upper()} execution "
+                         f"is unavailable here."}
     stdin = args.get("stdin")
     timeout = min(float(args.get("timeout") or 5), 15)
-    result = run_isolated(code, timeout, stdin)
+    result = run_code_dispatch(code, language, timeout, stdin)
     return {
         "status": result["status"], "ok": result["ok"],
         "stdout": (result["stdout"] or "")[:MAX_OUTPUT_CHARS],

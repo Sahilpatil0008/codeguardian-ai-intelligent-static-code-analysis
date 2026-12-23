@@ -90,6 +90,8 @@ export function detectLang(filename) {
   if (f.endsWith('.js') || f.endsWith('.mjs') || f.endsWith('.cjs') || f.endsWith('.jsx')) return 'javascript'
   if (f.endsWith('.ts') || f.endsWith('.mts') || f.endsWith('.cts')) return 'typescript'
   if (f.endsWith('.tsx')) return 'tsx'
+  if (f.endsWith('.cpp') || f.endsWith('.cc') || f.endsWith('.cxx') || f.endsWith('.hpp') ||
+      f.endsWith('.hh') || f.endsWith('.hxx') || f.endsWith('.ipp')) return 'cpp'
   if (f.endsWith('.c') || f.endsWith('.h')) return 'c'
   return 'python'
 }
@@ -128,13 +130,13 @@ export async function generateFix(code, filename, ruleId, line) {
   return data
 }
 
-export async function runCode(code, timeout = 5, stdin = null) {
+export async function runCode(code, timeout = 5, stdin = null, language = 'python') {
   let res
   try {
     res = await fetch(`${BASE}/api/code/run`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(stdin === null ? { code, timeout } : { code, timeout, stdin }),
+      body: JSON.stringify(stdin === null ? { code, timeout, language } : { code, timeout, stdin, language }),
     })
   } catch {
     throw new Error('Cannot reach the CodeGuardian API — is the backend running on :8000?')

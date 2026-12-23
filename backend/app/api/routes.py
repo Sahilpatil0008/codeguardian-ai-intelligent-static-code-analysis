@@ -46,7 +46,7 @@ from .chat import respond as chat_respond
 from .complete import complete as autocomplete
 from .github_scan import (GithubError, aggregate_file_entries, cancel_scan, normalize_url,
                           retry_failed_files_stream, scan_repository, scan_repository_stream)
-from .runner import parse_traceback, run_isolated
+from .runner import compilers_available, parse_traceback, run_code as run_code_dispatch
 
 router = APIRouter(prefix="/api")
 
@@ -121,6 +121,7 @@ class RunRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=500_000)
     timeout: float = Field(default=5.0, le=15.0)
     stdin: str | None = Field(default=None, max_length=64_000)
+    language: str = Field(default="python")
 
 
 class AutocompleteRequest(BaseModel):
@@ -789,8 +790,17 @@ def code_run(req: RunRequest):
             "detail": "Code execution is disabled in this deployment (CG_ENABLE_RUN_CODE=false). "
                      "See docs/SECURITY.md for why, and how to enable it safely.",
         })
-    result = run_isolated(req.code, req.timeout, req.stdin)
-    if result.get("stderr"):
+    language = req.language if req.language in ("python", "c", "cpp") else "python"
+    if language in ("c", "cpp") and not compilers_available().get(language):
+        compiler = "gcc" if language == "c" else "g++"
+        return JSONResponse(status_code=503, content={
+            "ok": False, "status": "sandbox_error",
+            "detail": f"{compiler} is not installed on this server - {language.upper()} execution "
+                     f"is unavailable here. Install Xcode Command Line Tools (macOS: "
+                     f"xcode-select --install) or gcc/g++ via your package manager.",
+        })
+    result = run_code_dispatch(req.code, language, req.timeout, req.stdin)
+    if result.get("stderr") and language == "python":
         result["error"] = parse_traceback(result["stderr"])
     return result
 
@@ -904,11 +914,15 @@ def languages():
             return _predictor.c_available
         return False
 
+    compilers = compilers_available()
+    run_available = {"python": True, "c": compilers["c"], "cpp": compilers["cpp"]}
+
     return {
         "languages": [
             {"name": p.name, "display": p.display,
              "extensions": sorted(p.extensions), "ml_enabled": p.ml_enabled,
-             "ml_available": _ml_available(p)}
+             "ml_available": _ml_available(p),
+             "run_available": run_available.get(p.name, False)}
             for p in PACKS.values()
         ]
     }

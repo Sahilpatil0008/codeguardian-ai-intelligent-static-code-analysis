@@ -301,6 +301,7 @@ textarea.code {
 .lang-badge[data-lang="python"] { color: #38bdf8; background: rgba(56,189,248,.1); border: 1px solid rgba(56,189,248,.3); }
 .lang-badge[data-lang="javascript"] { color: #facc15; background: rgba(250,204,21,.1); border: 1px solid rgba(250,204,21,.3); }
 .lang-badge[data-lang="c"] { color: #fb923c; background: rgba(251,146,60,.1); border: 1px solid rgba(251,146,60,.3); }
+.lang-badge[data-lang="cpp"] { color: #a78bfa; background: rgba(167,139,250,.1); border: 1px solid rgba(167,139,250,.3); }
 
 /* github panel */
 .github-panel { padding: 18px 16px; }

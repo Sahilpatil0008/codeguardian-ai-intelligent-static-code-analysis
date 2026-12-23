@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { runCode, normalizeError } from '../api.js'
+import { runCode, normalizeError, detectLang } from '../api.js'
 
 const STATUS_META = {
   success:          ['✓ EXECUTION SUCCESS', 'ok'],
@@ -8,6 +8,7 @@ const STATUS_META = {
   input_error:      ['✕ INPUT ERROR', 'warn'],
   runtime_error:    ['✕ RUNTIME ERROR', 'err'],
   syntax_error:     ['✕ SYNTAX ERROR', 'err'],
+  compile_error:    ['✕ COMPILE ERROR', 'err'],
   timeout:          ['⏱ EXECUTION TIMEOUT', 'warn'],
   memory_limit:     ['▦ MEMORY LIMIT', 'warn'],
   output_limit:     ['▤ OUTPUT TRUNCATED', 'warn'],
@@ -15,10 +16,13 @@ const STATUS_META = {
   disabled:         ['ⓘ RUN CODE DISABLED', 'info'],
 }
 
-/** Program Input + structured execution console (v13). `collapsible` is used
- * when this panel is embedded directly under the Analyze editor so it does
- * not permanently eat vertical space; `defaultOpen` controls its initial
- * state in that mode. */
+const RUNNABLE_LANGUAGES = new Set(['python', 'c', 'cpp'])
+const STDIN_HINT_RE = { python: /\binput\s*\(|sys\.stdin/, c: /\bscanf\s*\(|\bgets\s*\(/, cpp: /\bcin\s*>>|\bscanf\s*\(/ }
+
+/** Program Input + structured execution console (v13: Python; Phase 15:
+ * compile-then-execute C/C++ too). `collapsible` is used when this panel is
+ * embedded directly under the Analyze editor so it does not permanently eat
+ * vertical space; `defaultOpen` controls its initial state in that mode. */
 export default function RunPanel({ code, filename, onRuntimeError, collapsible = false, defaultOpen = false }) {
   const [output, setOutput] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -28,11 +32,12 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
   const [error, setError] = useState(null)
   const [open, setOpen] = useState(!collapsible || defaultOpen)
 
-  const isPython = (filename || 'x.py').endsWith('.py')
+  const language = detectLang(filename || 'x.py')
+  const isRunnable = RUNNABLE_LANGUAGES.has(language)
   // cheap content check (no full regex scan on huge files)
   const needsInput = useMemo(
-    () => isPython && code.length < 400_000 && (code.includes('input(') || code.includes('sys.stdin')),
-    [code, isPython])
+    () => isRunnable && code.length < 400_000 && STDIN_HINT_RE[language].test(code),
+    [code, isRunnable, language])
   const bigFile = useMemo(() => code.split('\n').length > 3000, [code])
 
   const run = async () => {
@@ -41,7 +46,7 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
     const t0 = performance.now()
     const timer = setInterval(() => setElapsed(((performance.now() - t0) / 1000).toFixed(1)), 100)
     try {
-      setOutput(await runCode(code, 5, stdin.trim() ? stdin : (needsInput ? '' : null)))
+      setOutput(await runCode(code, 5, stdin.trim() ? stdin : (needsInput ? '' : null), language))
     } catch (e) {
       setError(normalizeError(e, 'Execution failed.'))
     } finally {
@@ -72,7 +77,11 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
         )}
         <span className="ico">▶</span> Run Code
         <span className="spacer" style={{ color: 'var(--dim)', fontSize: 11 }}>
-          {isPython ? 'restricted execution · 5 s · 256 MB · no network' : 'Python snippets only'}
+          {isRunnable
+            ? (language === 'python'
+                ? 'restricted execution · 5 s · 256 MB · no network'
+                : 'compiled (gcc/g++) then run · restricted · 5 s · 256 MB · no network')
+            : 'Python, C and C++ only'}
         </span>
         {open && (needsInput || showInput) && (
           <button className="act-btn" onClick={() => setShowInput(!showInput)}>
@@ -80,7 +89,7 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
           </button>
         )}
         <button className="btn btn-primary" style={{ padding: '6px 14px', fontSize: 12 }}
-                onClick={() => { setOpen(true); run() }} disabled={loading || !isPython || !code.trim()}>
+                onClick={() => { setOpen(true); run() }} disabled={loading || !isRunnable || !code.trim()}>
           {loading ? `Running… ${elapsed}s` : '▶ Run Code'}
         </button>
       </div>
@@ -91,7 +100,7 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
         </div>
       )}
 
-      {open && isPython && needsInput && !showInput && (
+      {open && isRunnable && needsInput && !showInput && (
         <div className="run-input-hint">
           This program reads input. Use <b>⌨ Program Input</b> to provide values before running.
         </div>
@@ -161,6 +170,11 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
           )}
           {output.reasons?.map((r, i) => <div key={i} className="detail-text" style={{ marginTop: 6 }}>{r}</div>)}
 
+          {output.status === 'compile_error' && (
+            <div className="detail-label" style={{ marginTop: 4, color: 'var(--critical)' }}>
+              🛠 {output.stage === 'compile' ? 'gcc/g++' : 'compiler'} rejected this code before it ever ran:
+            </div>
+          )}
           {output.stdout && <pre className="run-out">{output.stdout}</pre>}
           {(output.status === 'input_required' || output.status === 'input_error') && output.stderr && (
             <details className="tech-details">
@@ -217,9 +231,13 @@ export default function RunPanel({ code, filename, onRuntimeError, collapsible =
 
       {open && !output && !loading && !error && (
         <div className="run-console fn-line">
-          Run Python under restricted execution (process-level limits — timeout, memory cap, no network —
-          not a hardened sandbox): stdin via <b>Program Input</b>, stdout/stderr/exit code/timing/memory captured,
-          timeouts and memory limits reported exactly. Try <code className="inline-code">print("Hello CodeGuardian")</code> or a division by zero.
+          {language === 'python'
+            ? <>Run Python under restricted execution (process-level limits — timeout, memory cap, no network —
+                not a hardened sandbox): stdin via <b>Program Input</b>, stdout/stderr/exit code/timing/memory captured,
+                timeouts and memory limits reported exactly. Try <code className="inline-code">print("Hello CodeGuardian")</code> or a division by zero.</>
+            : <>Compiled with {language === 'c' ? 'gcc' : 'g++'} into an isolated temp binary, then run under the
+                same restricted execution (timeout, memory cap, no network) as Python — compiler errors are shown
+                separately from runtime errors. stdin via <b>Program Input</b> if the program reads it.</>}
         </div>
       )}
     </div>

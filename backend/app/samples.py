@@ -173,4 +173,49 @@ void backup(char *path) {
 }
 ''',
     },
+    {
+        "id": "vulnerable_cpp",
+        "label": "Vulnerable C++",
+        "language": "cpp",
+        "filename": "cache.cpp",
+        "description": "Raw owning pointer with no destructor, new without delete, catch-by-value.",
+        "code": '''#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+class Session {
+public:
+    Session(int size) { buffer_ = new char[size]; }
+    // no destructor - buffer_ is never released (RAII violation)
+private:
+    char *buffer_;
+};
+
+int *allocate_scores(int count) {
+    int *scores = new int[count];
+    for (int i = 0; i < count; i++) {
+        scores[i] = i * i;
+    }
+    return scores;  // caller must remember to delete[] - easy to leak
+}
+
+void evict_expired(std::vector<int> &ids) {
+    for (auto &id : ids) {
+        if (id < 0) {
+            ids.erase(ids.begin());  // invalidates the range-based for's iterator
+        }
+    }
+}
+
+void load_config(const std::string &path) {
+    try {
+        if (path.empty()) {
+            throw std::runtime_error("empty config path");
+        }
+    } catch (std::exception e) {   // catch by value: slices derived exceptions, extra copy
+        std::cout << "config error: " << e.what() << std::endl;
+    }
+}
+''',
+    },
 ]

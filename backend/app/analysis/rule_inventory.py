@@ -35,6 +35,7 @@ FILES = [
     ("security_rules.py", "python"),
     ("rules_js.py", "javascript"),
     ("rules_c.py", "c"),
+    ("rules_cpp.py", "cpp"),
     ("rules_correctness.py", "python"),
     ("py_scope.py", "python"),
 ]
