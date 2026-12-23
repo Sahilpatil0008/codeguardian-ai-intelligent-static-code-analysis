@@ -779,7 +779,17 @@ C_FIXES = {
 
 def generate_patch(code: str, language: str, finding: dict) -> Patch | None:
     """Attempt a minimal deterministic patch for one finding. None = no safe fix."""
-    registry = {"python": PY_FIXES, "javascript": JS_FIXES, "c": C_FIXES}.get(language, {})
+    # cpp reuses C_FIXES, not a separate registry: rules_cpp.py runs every
+    # rules_c.py check verbatim on C-style code inside a .cpp file (strcpy,
+    # gets, sprintf, system() injection, unchecked malloc - all plain
+    # text/regex patches with no C-only assumption baked in), so the exact
+    # same fixer that patches a .c file applies identically to a .cpp file
+    # with the same pattern. The 5 CPP-only rules (CPP-B301..CPP-B305 -
+    # memory leak/destructor, catch-by-value, iterator invalidation) have
+    # NO entry here and stay manual-review-only - genuinely harder
+    # (class/RAII/exception-aware patches), deliberately out of scope for
+    # now, not silently promised.
+    registry = {"python": PY_FIXES, "javascript": JS_FIXES, "c": C_FIXES, "cpp": C_FIXES}.get(language, {})
     fn = registry.get(finding["rule_id"])
     if fn is None:
         return None

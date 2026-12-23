@@ -48,7 +48,7 @@ against live code · **partial** = real but with a disclosed, specific gap ·
 | Feature | Status | Proof |
 |---|---|---|
 | Per-finding WHAT/WHY/WHERE/IMPACT/FIX explanation | **working** | `tests/test_explainer_regression.py` (5 tests) — regression-tests the severity-count and `{fn}`-placeholder bugs fixed in Phase 1 |
-| Automatic fix generation | **partial, by design** | `docs/FIX_COVERAGE.md`: 28/50 rules have a deterministic fix (17/29 Python, rest manual-review-only). Never fakes a fix button for an unsupported rule |
+| Automatic fix generation | **partial, by design** | `docs/FIX_COVERAGE.md`: 28/55 distinct rules have a deterministic fix (17/29 Python; C/cpp share the same 6/12 fixers since `rules_cpp.py` reuses every `rules_c.py` check verbatim - a .cpp file's strcpy/gets/system()/unchecked-malloc findings get the identical real fix a .c file gets; the 5 cpp-only rules CPP-B301..CPP-B305 have no fixer yet and stay manual-review-only). Never fakes a fix button for an unsupported rule |
 | Fix verification (re-parse, finding gone, no new findings, score not worse) | **working** | `tests/test_patch_model.py` (18 tests) |
 | Fix Center (status across findings) | **working** | `frontend/src/pages/FixCenter.test.jsx`. `ACCEPTANCE_RESULTS.md` check #10 |
 | Diff Review (dedicated full-page before/after view) | **working** | `frontend/src/pages/DiffReview.test.jsx`. `ACCEPTANCE_RESULTS.md` check #14 — same `FixPanel` reused, proven by live navigation in the acceptance script |

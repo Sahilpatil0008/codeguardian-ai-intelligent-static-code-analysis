@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from app.analysis import rules_cpp
 from app.analysis.pipeline import analyze_code
+from app.analysis.repair import generate_patch, C_FIXES
+from app.analysis.verify_fix import report_language
+from app.api.routes import _fix_all_for_code
 from app.core.ast_parser import walk
 from app.core.feature_extractor_c import extract_c_function_features
 from app.core.languages import PACKS, detect_language
@@ -231,3 +234,83 @@ def test_vulnerable_cpp_sample_exists_and_is_cpp():
     assert report["language"] == "cpp"
     assert report["parse_ok"] is True
     assert len(report["findings"]) >= 4
+
+
+# ------------------------------------------------- Auto-Fix: cpp inherits C's fixers
+
+MIXED_CPP = """#include <iostream>
+#include <stdexcept>
+#include <cstring>
+#include <vector>
+
+class Session {
+public:
+    Session(int size) { buffer_ = new char[size]; }
+    // no destructor - buffer_ is never released (RAII violation)
+private:
+    char *buffer_;
+};
+
+void greet(char *name) {
+    char buf[64];
+    strcpy(buf, name);
+    std::cout << buf << std::endl;
+}
+
+void evict_expired(std::vector<int> &ids) {
+    for (auto &id : ids) {
+        if (id < 0) {
+            ids.erase(ids.begin());
+        }
+    }
+}
+
+void load_config(const std::string &path) {
+    try {
+        if (path.empty()) throw std::runtime_error("empty config path");
+    } catch (std::exception e) {
+        std::cout << "config error: " << e.what() << std::endl;
+    }
+}
+"""
+
+
+def test_report_language_detects_cpp_not_python():
+    """Regression guard: verify_fix.report_language() used to re-implement
+    its own extension map with no cpp (or typescript/tsx) branch at all, so
+    every .cpp file silently fell through to "python" - breaking BOTH fix
+    dispatch and extract_local_context's enclosing-function detection."""
+    assert report_language("cache.cpp") == "cpp"
+    assert report_language("thing.cc") == "cpp"
+
+
+def test_generate_patch_fixes_inherited_c_style_finding_in_cpp_file():
+    """A C-style finding (strcpy) reused verbatim by rules_cpp.py from
+    rules_c.py must resolve to the SAME real fixer a .c file gets."""
+    finding = {"rule_id": "C-S102", "line": 16, "snippet": "strcpy(buf, name);"}
+    patch = generate_patch(MIXED_CPP, "cpp", finding)
+    assert patch is not None
+    assert "strncpy" in patch.edits[0][2][0]
+    assert patch.rule_id == "C-S102"
+
+
+def test_generate_patch_returns_none_for_cpp_only_rules():
+    """The 5 cpp-only rules (memory leak/destructor/catch-by-value/iterator
+    invalidation) have no fixer yet and must stay manual-review-only -
+    never silently promised just because cpp now reuses C_FIXES."""
+    for rule_id, line in [("CPP-B301", 8), ("CPP-B303", 6), ("CPP-B304", 31), ("CPP-B305", 23)]:
+        finding = {"rule_id": rule_id, "line": line, "snippet": ""}
+        assert generate_patch(MIXED_CPP, "cpp", finding) is None
+    assert set(C_FIXES) & {"CPP-B301", "CPP-B302", "CPP-B303", "CPP-B304", "CPP-B305"} == set()
+
+
+def test_fix_all_on_real_cpp_file_fixes_c_style_leaves_cpp_only_as_needs_review():
+    result = _fix_all_for_code(MIXED_CPP, "cache.cpp", None, 25)
+    by_rule = {r["rule_id"]: r["status"] for r in result["results"]}
+    assert by_rule["C-S102"] == "VERIFIED"
+    for rule_id in ("CPP-B301", "CPP-B303", "CPP-B304", "CPP-B305"):
+        assert by_rule[rule_id] == "NEEDS_REVIEW"
+    assert "strncpy" in result["fixed_code"]
+    assert "strcpy(buf" not in result["fixed_code"]
+    # the cpp-only findings' code is untouched - still present verbatim
+    assert "buffer_ = new char[size]" in result["fixed_code"]

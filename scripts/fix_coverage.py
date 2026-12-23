@@ -17,7 +17,12 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.analysis.rule_inventory import collect_rules  # noqa: E402
 from app.analysis.repair import PY_FIXES, JS_FIXES, C_FIXES  # noqa: E402
 
-REGISTRY_BY_LANG = {"python": PY_FIXES, "javascript": JS_FIXES, "c": C_FIXES}
+# cpp reuses C_FIXES, not a separate registry: repair.py's generate_patch()
+# dispatches "cpp" straight to C_FIXES, since rules_cpp.py runs every
+# rules_c.py check verbatim on a .cpp file (same text/regex patches, no
+# C-only assumption baked in) on top of its own 5 cpp-only rule ids, which
+# have no fixer at all and stay manual-review-only.
+REGISTRY_BY_LANG = {"python": PY_FIXES, "javascript": JS_FIXES, "c": C_FIXES, "cpp": C_FIXES}
 
 
 def main() -> int:
@@ -25,6 +30,21 @@ def main() -> int:
     ids_by_lang: dict[str, set[str]] = {}
     for r in rows:
         ids_by_lang.setdefault(r["language"], set()).add(r["id"])
+
+    # rule_inventory.py tags a rule_id's language by which FILE registers it,
+    # so the 12 C-style checks rules_cpp.py reuses verbatim are tagged "c",
+    # not "cpp" - that's the right call for RULES.md (one canonical home per
+    # check, no duplicate rows), but it means a cpp file's REAL fixable
+    # surface is actually ids_by_lang["cpp"] (the 5 cpp-only ids) UNION
+    # ids_by_lang["c"] (reused verbatim). Displayed as one combined cpp
+    # section below so "how many rules can a .cpp file actually get an auto-
+    # fix for" has a single honest answer, not two numbers to add up by hand.
+    effective_ids_by_lang = {
+        "python": ids_by_lang.get("python", set()),
+        "javascript": ids_by_lang.get("javascript", set()),
+        "c": ids_by_lang.get("c", set()),
+        "cpp": ids_by_lang.get("cpp", set()) | ids_by_lang.get("c", set()),
+    }
 
     lines = [
         "# Fix coverage",
@@ -41,17 +61,23 @@ def main() -> int:
         "",
     ]
 
-    total_fixable = total_rules = 0
-    for lang in ("python", "javascript", "c"):
-        all_ids = sorted(ids_by_lang.get(lang, set()))
+    distinct_all_ids: set[str] = set()
+    for lang in ("python", "javascript", "c", "cpp"):
+        all_ids = sorted(effective_ids_by_lang[lang])
         registry = REGISTRY_BY_LANG[lang]
         fixable = sorted(set(all_ids) & set(registry))
         unfixable = sorted(set(all_ids) - set(registry))
-        total_fixable += len(fixable)
-        total_rules += len(all_ids)
+        distinct_all_ids |= set(all_ids)
 
         lines.append(f"## {lang}")
         lines.append("")
+        if lang == "cpp":
+            lines.append(
+                "Includes every `rules_c.py` check - `rules_cpp.py` runs them verbatim on "
+                "every .cpp file, with the exact same fixers a .c file gets - plus the 5 "
+                "cpp-only rules (CPP-B301..CPP-B305), which have no fixer yet and stay "
+                "manual-review-only.")
+            lines.append("")
         lines.append(f"**{len(fixable)} / {len(all_ids)}** rule(s) have an automatic fix generator.")
         lines.append("")
         lines.append("| Rule ID | Automatic fix |")
@@ -62,8 +88,16 @@ def main() -> int:
             lines.append(f"| {rid} | ❌ manual review only |")
         lines.append("")
 
-    lines.insert(6, f"**{total_fixable} / {total_rules}** registered rule(s) across all three "
-                    f"languages have a deterministic automatic fix.")
+    # Grand total: DISTINCT registered rule ids only (matches docs/RULES.md's
+    # 55) - the 12 C ids are not double-counted just because they're ALSO
+    # displayed in the cpp section above.
+    distinct_fixable = {rid for rid in distinct_all_ids
+                        if rid in set(PY_FIXES) | set(JS_FIXES) | set(C_FIXES)}
+    total_rules = len(distinct_all_ids)
+    total_fixable = len(distinct_fixable)
+
+    lines.insert(6, f"**{total_fixable} / {total_rules}** distinct registered rule(s) across all "
+                    f"four languages have a deterministic automatic fix.")
     lines.insert(7, "")
 
     out_path = ROOT / "docs" / "FIX_COVERAGE.md"

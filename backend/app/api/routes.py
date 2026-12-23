@@ -559,7 +559,7 @@ def fix_all(req: FixAllRequest):
     return _fix_all_for_code(req.code, req.filename, req.language, req.max_fixes)
 
 
-_REPO_FIX_ALL_SUPPORTED_LANGUAGES = {"python", "javascript", "c"}
+_REPO_FIX_ALL_SUPPORTED_LANGUAGES = {"python", "javascript", "c", "cpp"}
 _REPO_FIX_ALL_MAX_FILES = 200          # files worth even attempting, in priority order
 _REPO_FIX_ALL_TIME_BUDGET_PER_FILE = 20.0   # seconds; generous enough for real fixes, bounded so one huge file can't stall the whole repo pass
 

@@ -246,9 +246,13 @@ def _payload(result: VerificationResult, finding: dict, before: dict, after: dic
 
 
 def report_language(filename: str) -> str:
-    fname = (filename or "").lower()
-    if fname.endswith((".js", ".mjs", ".cjs", ".jsx")):
-        return "javascript"
-    if fname.endswith((".c", ".h")):
-        return "c"
-    return "python"
+    """Delegates to the real language registry (`core.languages.detect_language`)
+    instead of re-implementing its own extension map: an earlier, independent
+    copy of this map here had no cpp branch at all (nor typescript/tsx), so
+    every .cpp file silently fell through to "python" - which broke BOTH fix
+    dispatch (generate_patch("python", ...) never matches a C-/CPP-prefixed
+    rule_id) AND extract_local_context/propose's enclosing-function detection
+    (PACKS["python"] parses C++ source with the wrong grammar). One registry,
+    not two independently-maintained ones that can silently drift apart."""
+    from ..core.languages import detect_language
+    return detect_language(filename).name
