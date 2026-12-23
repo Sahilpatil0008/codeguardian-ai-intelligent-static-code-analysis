@@ -684,7 +684,7 @@ def test_chat_bug_probability_concept_question():
                                          "context": {"report": r.json()}}).json()
     assert out["agent"] == "concept"
     assert "signal, not a certainty" in out["reply"]
-    assert "security judgement" in out["reply"]
+    assert "not a verdict on security" in out["reply"]
 
 
 def test_chat_risk_agent_still_handles_score_questions():

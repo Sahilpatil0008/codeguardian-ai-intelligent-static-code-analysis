@@ -121,12 +121,48 @@ _PROBABILITY_FORMATTING_RULE = (
     "\n\nWhen you report bug_probability/P(defect) from a tool result, it is "
     "a decimal (0.376 means 38%) - always present it as a rounded whole-"
     "number percentage, matching how every score card and chart in this app "
-    "already shows it, never the raw decimal. Always add, in your own words, "
-    "that it is the trained model's structural signal - not a certainty and "
-    "not proof a bug exists."
+    "already shows it, never the raw decimal. Always explain, in plain words, "
+    "that this number means 'this code's shape looks similar to code that "
+    "turned out buggy before' - a pattern match against training data, not a "
+    "certainty and not proof a bug actually exists here."
 )
 SYSTEM_PROMPT_ANALYZE = SYSTEM_PROMPT_ANALYZE + _PROBABILITY_FORMATTING_RULE
 SYSTEM_PROMPT_REPOSITORY = SYSTEM_PROMPT_REPOSITORY + _PROBABILITY_FORMATTING_RULE
+
+# Beginner-first explanation style, appended to BOTH scoped prompts: this
+# assistant is explicitly aimed at students/new programmers (the "beginner"
+# intent, docs/VIVA_NOTES.md), but before this rule existed only the
+# deterministic handler for that ONE intent actually wrote simply - the LLM
+# path (and every OTHER deterministic handler) was free to stack raw CWE
+# codes and security jargon ("injection-shaped", "taint", "structural
+# signal") with nothing explaining what they mean. This is an instruction
+# about TONE, not a content restriction - CWE codes and technical terms
+# must still be present (useful for the project's own documentation and a
+# viva), just introduced in plain words first, with the technical label as
+# a secondary reference afterward, never standing in for the explanation.
+_BEGINNER_FRIENDLY_STYLE_RULE = (
+    "\n\nExplain things the way you would to someone new to programming, not "
+    "a security expert. Concretely:\n"
+    "- Start with a plain-English sentence describing what the code actually "
+    "does and what could go wrong, in concrete terms (e.g. 'this lets someone "
+    "run their own commands through your program' or 'your program could "
+    "crash or leak data') - never open with a CWE code or jargon term alone.\n"
+    "- The first time you use a technical term or acronym (CWE, XSS, SQL "
+    "injection, deserialization, race condition, etc.), define it in the same "
+    "sentence or the very next one, in plain words - don't assume the reader "
+    "already knows it.\n"
+    "- Don't stack multiple jargon words in one sentence. One technical term "
+    "at a time, each one explained, is fine; three in a row with no "
+    "explanation is not.\n"
+    "- Prefer concrete consequences over abstract labels: 'this could let an "
+    "attacker read other users' data' beats 'this is an injection "
+    "vulnerability' as the FIRST thing you say about it.\n"
+    "- Keep CWE codes and technical rule names visible - they're genuinely "
+    "useful - just put them after the plain explanation, as a reference, not "
+    "in place of one."
+)
+SYSTEM_PROMPT_ANALYZE = SYSTEM_PROMPT_ANALYZE + _BEGINNER_FRIENDLY_STYLE_RULE
+SYSTEM_PROMPT_REPOSITORY = SYSTEM_PROMPT_REPOSITORY + _BEGINNER_FRIENDLY_STYLE_RULE
 
 # Intents whose handler fundamentally needs a single open file+report - in
 # "repository" scope these never have one (the frontend does not send
@@ -339,13 +375,15 @@ def _handle_security(message, ctx):
     if "error" in r:
         return _no_context_reply()
     if not r["total_matching"]:
-        return {"reply": f"No security findings in `{r['filename']}` — the rule engine found nothing "
-                         "injection-shaped (eval/exec, SQL, command, deserialization, secrets, TLS…). "
-                         "Note: absence of findings ≠ proof of safety.",
+        return {"reply": f"No security findings in `{r['filename']}` — none of the risky patterns "
+                         "this tool checks for (running arbitrary code, building SQL/commands from "
+                         "raw text, loading untrusted data as live objects, hardcoded secrets, "
+                         "disabled HTTPS checks) showed up. That means nothing MATCHED those "
+                         "specific patterns — it doesn't prove the code has no bugs at all.",
                 "agent": "security", "actions": []}
     lines = [f"**{r['total_matching']} security finding(s)** in `{r['filename']}`:", ""]
     for f in r["findings"][:8]:
-        lines.append(f"• Line {f['line']} · {f['severity'].upper()} · {f['title']} ({f['cwe']})")
+        lines.append(f"• Line {f['line']} · {f['severity'].upper()} · {f['title']} (technical reference: {f['cwe']})")
     lines.append("")
     lines.append("Want me to generate verified fixes for these?")
     return {"reply": "\n".join(lines), "agent": "security",
@@ -409,8 +447,10 @@ def _handle_hotspot(message, ctx):
     return {
         "reply": (f"**Riskiest function: `{h['name']}`** (line {h['line']})\n\n"
                   f"• Overall risk: **{h['risk_level']}**\n"
-                  f"• Security risk: **{h['security_risk']}** ({h['security_findings']} finding(s) in it)\n"
-                  f"• ML defect probability: **{h['probability']:.0%}** (confidence {h['model_confidence']}) — structural, independent of security\n"
+                  f"• Security risk: **{h['security_risk']}** ({h['security_findings']} actual finding(s) in it)\n"
+                  f"• Estimated chance this function's shape resembles past buggy code: **{h['probability']:.0%}** "
+                  f"(model confidence {h['model_confidence']}) — this is a separate, structure-based guess "
+                  f"(how nested/complex the code looks), not the same thing as the security findings above\n"
                   f"• Complexity {h['complexity']}, {h['lines']} lines, {h.get('n_loops', 0)} loops\n"
                   f"• Why: {', '.join(h['reasons'][:4])}" + others),
         "agent": "hotspot", "actions": [],
@@ -555,7 +595,10 @@ def _handle_verify(message, ctx):
     return {
         "reply": (f"**Verification for {r['title']} → {'✓ ' + r['status'] if verified else '✗ ' + r['status']}**\n\n"
                   + "\n".join(f"• {x}" for x in r["reasons"]) +
-                  "\n\nPipeline: temporary copy → Tree-sitter parse → static analysis → security scan → ML prediction → before/after comparison."),
+                  "\n\nHow this was checked: the fix is applied to a throwaway copy of your code, which is "
+                  "then re-scanned from scratch (re-parsed, re-run through the same checks, re-scored) and "
+                  "compared to how it looked before — so 'verified' means the fix was actually tested, not "
+                  "just generated and assumed to work."),
         "agent": "verify", "actions": [],
     }
 
@@ -616,10 +659,13 @@ def _handle_runtime(message, ctx):
 
 
 def _handle_whyrejected(message, ctx):
-    return {"reply": "The Verification Agent rejects a patch only for hard regressions: syntax broken by the "
-                     "patch, the original finding still present, or a NEW critical/high security finding "
-                     "introduced. Metric changes (complexity, P(defect), score drift) produce **warnings**, "
-                     "not rejection. Open the finding's ⚡ Generate Fix panel to see the exact reasons list.",
+    return {"reply": "A suggested fix only gets rejected for one of three serious problems: it breaks the "
+                     "code so it no longer runs/parses, the original problem is still there after applying "
+                     "it, or it introduces a brand-new critical/high-severity finding that wasn't there "
+                     "before. Smaller changes — like the code looking slightly more complex, or the "
+                     "estimated bug-likelihood shifting a bit — only show up as a **warning**, they never "
+                     "block the fix on their own. Open the finding's ⚡ Generate Fix panel to see the exact "
+                     "reasons for this specific one.",
             "agent": "whyrejected", "actions": []}
 
 
@@ -634,8 +680,12 @@ def _handle_beginner(message, ctx):
         "CG-B201": "Errors are caught and thrown away silently, so failures become invisible. Log them instead.",
         "CG-B203": "This loop has no way to end. Add a break or a condition.",
     }
-    expl = simple.get(r["rule_id"], r["fix_summary"])
-    return {"reply": f"**In simple terms ({r['title']}):**\n\n{expl}\n\nIt's at line {r['line']}, severity {r['severity'].upper()}. "
+    # explain_finding()'s own "explanation" already opens with a plain-
+    # English lead-in ("Here's what's going on:" / "In plain terms:" / ...),
+    # so the header below just names the finding - it doesn't repeat
+    # "in simple terms" a second time right before the text does the same.
+    expl = simple.get(r["rule_id"], r["explanation"])
+    return {"reply": f"**{r['title']}:**\n\n{expl}\n\nIt's at line {r['line']}, severity {r['severity'].upper()}. "
                      "Use ⚡ Generate Fix to get a checked, ready-to-apply patch.",
             "agent": "beginner",
             "actions": [{"label": "Generate Fix", "type": "open-fix", "payload": {"rule_id": r["rule_id"], "line": r["line"]}}]}
@@ -652,13 +702,16 @@ def _handle_conceptprob(message, ctx):
     elif ctx.get("report"):
         extra = f"\n\n`{ctx['filename']}` does not currently parse, so there is no bug probability for it yet."
     return {
-        "reply": ("**Bug probability** is the trained model's estimated likelihood, from structural AST "
-                  "features alone (complexity, nesting, branching, exception handling, risky calls, ...), "
-                  "that a function's *shape* resembles historically buggy or vulnerable code in its "
-                  "training data.\n\n"
-                  "It is a **signal, not a certainty**: not a security judgement (a HIGH-security-risk "
-                  "function can have a LOW bug probability and vice versa — they're deliberately kept "
-                  "separate), not a guarantee a bug exists, and not comparable across languages." + extra),
+        "reply": ("**Bug probability** (sometimes written P(defect)) answers one narrow question: "
+                  "\"does this function's STRUCTURE — how deeply nested it is, how many branches and "
+                  "loops it has, whether it uses risky calls — look similar to functions that turned "
+                  "out buggy in the data this model was trained on?\" It never reads what the code "
+                  "actually DOES, only its shape.\n\n"
+                  "It is a **signal, not a certainty**: it is not a verdict on security (a function "
+                  "with a real, serious security finding can still get a LOW bug-probability score, and "
+                  "a perfectly safe function can get a HIGH one — the two are measured separately on "
+                  "purpose), it's not a guarantee a bug actually exists, and the number isn't "
+                  "comparable between different programming languages." + extra),
         "agent": "concept", "actions": [],
     }
 
