@@ -621,6 +621,306 @@ def _fix_unused_variable(lines, line, snippet, rule_id):
 _PY_HEADER_KEYWORDS = ("if", "elif", "else", "for", "while", "def", "class")
 
 
+# ------------------------------------------------- missing comma
+
+_ATOM_RE = re.compile(r'\d+\.\d+|\d+|"[^"\n]*"|\'[^\'\n]*\'|[A-Za-z_]\w*')
+# C/C++ parameter lists are typed ("int add(int a int b)"), so the gap
+# sits between an identifier and the NEXT parameter's TYPE keyword, not
+# between two bare values - a small, explicit allowlist of type keywords
+# that can safely be treated as "the right side of a missing-comma gap"
+# in this one specific context. "auto" is deliberately excluded: modern
+# C++ (generic lambdas, C++20) has valid auto-parameter positions this
+# would misfire on.
+_C_PARAM_TYPE_KEYWORDS = {
+    "int", "char", "float", "double", "long", "short", "unsigned", "signed",
+    "void", "bool", "struct", "enum", "union",
+}
+
+
+def _bracket_depth_at_line_start(lines, line_idx):
+    """Net PAREN/BRACKET depth accumulated from the START of the file up to
+    the start of `line_idx`, skipping characters inside '...'/"..." string
+    literals (naive, no escape handling beyond backslash - same tradeoff
+    _find_single_extra_closing_bracket already makes, since re-parsing
+    after any proposed patch is the real safety net, not this scan).
+
+    Deliberately "([" / ")]" ONLY - braces {} are NOT counted. A function
+    or block body opens with "{", and a missing comma inside one (as
+    opposed to inside a call's parens or a literal's brackets) is not
+    this fixer's territory; counting braces too made EVERY statement
+    inside a function body register as "inside a bracket", which
+    misfired on "retrun a + b;" (mistaking the gap between a keyword-
+    typo's two halves for a missing comma) before the keyword-typo fixer
+    even got a turn - confirmed by a regression test failure, not
+    theorized."""
+    depth = 0
+    in_str = None
+    for raw in lines[:line_idx]:
+        i = 0
+        while i < len(raw):
+            ch = raw[i]
+            if in_str:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            elif ch in ("'", '"'):
+                in_str = ch
+            elif ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth = max(0, depth - 1)
+            i += 1
+    return depth
+
+
+def _line_bracket_depths(text, start_depth):
+    """depths[i] = PAREN/BRACKET depth BEFORE processing character i of
+    `text` (length len(text)+1) - lets a caller look up "was this position
+    inside a call/literal's ()/[]" for any match found by a plain regex
+    scan of the line, without re-walking the string char-by-char itself.
+    "([" / ")] ONLY, same reasoning as _bracket_depth_at_line_start - a
+    "{" block body is not an argument list."""
+    depths = [start_depth]
+    depth = start_depth
+    in_str = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < len(text):
+                depths.append(depth)
+                depths.append(depth)
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            depths.append(depth)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_str = ch
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        depths.append(depth)
+        i += 1
+    return depths
+
+
+def _fix_missing_comma(lines, line, snippet, rule_id, language):
+    """Scoped to exactly one shape: two adjacent "atoms" (a number, a
+    quoted string, or a bare identifier) separated by ONLY whitespace -
+    no comma, no operator - while inside a (...) or [...] span (a call's
+    argument list, a list/array literal, or - for C/C++ specifically, via
+    _C_PARAM_TYPE_KEYWORDS - a typed parameter list). Deliberately NOT
+    {...} - a function/block body is not an argument list, and counting
+    braces too made every statement inside one register as "inside a
+    bracket" (see _bracket_depth_at_line_start). This is a position real
+    code essentially never produces validly in any of these four
+    languages, EXCEPT one: Python and C/C++ both support adjacent string-
+    literal concatenation ("a" "b" is one string, not a missing comma) -
+    excluded outright here for ALL four languages rather than trying to
+    special-case it per-language, since getting that distinction wrong
+    would silently mangle a deliberate concatenation.
+
+    Either side being a real reserved keyword is excluded (keywords can
+    validly precede/follow a value with just whitespace - "return 5",
+    "x in y", "new Foo") UNLESS the right side is one of the small
+    C/C++ TYPE keyword list, which is unambiguously a parameter-list gap
+    ("int a int b" never means anything else in valid C/C++).
+
+    Bounded to a 3-line backward window (unlike the keyword-typo fixer's
+    10-line window - missing-comma errors were NOT observed to cascade
+    away from the actual gap in testing, same-line or one line off at
+    most for a wrapped call/literal) and bails if more than one
+    qualifying gap exists in the window, matching
+    _find_single_extra_closing_bracket's "don't guess which one" rule -
+    a SECOND missing comma in the same expression will not parse cleanly
+    after fixing only the first, so this is a real limit, not just an
+    abundance of caution: generate_and_verify's re-parse check correctly
+    rejects a single-comma patch that leaves a second gap unresolved,
+    and the finding stays manual-review until every gap is fixed."""
+    keywords = RESERVED_KEYWORDS.get(language, set())
+    window_start = max(0, line - 3)
+    window_end = min(len(lines), line)
+    depth = _bracket_depth_at_line_start(lines, window_start)
+
+    candidates = []
+    for idx in range(window_start, window_end):
+        text = lines[idx]
+        depths = _line_bracket_depths(text, depth)
+        depth = depths[-1]   # carry into next line
+
+        atoms = list(_ATOM_RE.finditer(text))
+        for left, right in zip(atoms, atoms[1:]):
+            gap = text[left.end():right.start()]
+            if not gap or gap.strip():
+                continue   # not pure whitespace (or zero-width/adjacent) - not this pattern
+            if depths[left.end()] <= 0:
+                continue   # not inside any bracket
+            lt, rt = left.group(0), right.group(0)
+            is_str = lambda s: s[:1] in ("'", '"')
+            if is_str(lt) and is_str(rt):
+                continue   # valid string-literal concatenation (Python/C/C++) - never touch
+            right_ok = rt not in keywords or (
+                language in ("c", "cpp") and rt in _C_PARAM_TYPE_KEYWORDS)
+            if lt in keywords or not right_ok:
+                continue
+            candidates.append((idx, left.end()))
+
+    if len(candidates) != 1:
+        return None
+    idx, pos = candidates[0]
+    target = lines[idx]
+    new_line = target[:pos] + "," + target[pos:]
+    return Patch(rule_id, idx + 1, "Insert the missing comma", [(idx + 1, idx + 1, [new_line])])
+
+
+# ------------------------------------------------- missing opening paren
+
+def _find_single_missing_opening_paren(lines):
+    """Finds a ")" with no matching "(" anywhere before it. Tracks ONLY
+    "(" / ")" - deliberately NOT the full ([{ / )]} stack the mirror
+    _find_single_extra_closing_bracket uses for ITS purpose. An earlier
+    version of this function DID use the full stack and required it to be
+    COMPLETELY empty, which seemed like the clean mirror of the extra-
+    closer fixer - but real C/C++/JS code is almost always nested inside
+    at least one function body's "{", so the full stack is essentially
+    NEVER empty at a real missing-"(" site; confirmed by testing a
+    representative case ("int main() { int r = add 1, 2); ... }") and
+    finding it silently fell through to the unrelated extra-closer fixer
+    instead, which "fixed" it by deleting the ")" - syntactically
+    plausible-looking but semantically wrong, and correctly caught by
+    re-parse verification, but never should have been attempted in the
+    first place. A missing "(" is unaffected by how many enclosing blocks
+    or list literals happen to be open at that point, so paren-depth
+    alone is the right signal: "[" / "{" / "]" / "}" are simply ignored
+    here, not tracked at all. Still bails (returns None) the moment a
+    SECOND unmatched ")" is found, same "don't guess which one" rule as
+    its mirror."""
+    depth = 0
+    missing = None
+    for li, raw in enumerate(lines):
+        in_str = None
+        i = 0
+        while i < len(raw):
+            ch = raw[i]
+            if in_str:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            elif ch in ("'", '"'):
+                in_str = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                if depth > 0:
+                    depth -= 1
+                else:
+                    if missing is not None:
+                        return None   # more than one - don't guess
+                    missing = (li, i)
+            i += 1
+    return missing
+
+
+_PAREN_GAP_RE = re.compile(r'([A-Za-z_]\w*)([ \t]+)(?=[\w"\'(-])')
+
+
+def _fix_missing_opening_paren(lines, line, snippet, rule_id, language):
+    """Finds the identifier that should have been immediately followed by
+    "(" - scoped to the SAME line as the stray closer only (a call
+    spanning multiple lines before the missing "(" is comparatively rare
+    and not attempted here, unlike the keyword-typo/comma fixers' wider
+    backward windows). Bails if that line has more than one plausible
+    identifier-then-value gap, same "don't guess which one" discipline as
+    everywhere else in this file."""
+    missing = _find_single_missing_opening_paren(lines)
+    if missing is None:
+        return None
+    li, ci = missing
+    if li >= len(lines):
+        return None
+    text = lines[li]
+    before = text[:ci]
+    keywords = RESERVED_KEYWORDS.get(language, set())
+    matches = [m for m in _PAREN_GAP_RE.finditer(before) if m.group(1) not in keywords]
+    if len(matches) != 1:
+        return None
+    m = matches[0]
+    insert_at = m.end(1)
+    new_line = text[:insert_at] + "(" + text[insert_at:]
+    return Patch(rule_id, li + 1, f"Insert the missing '(' after '{m.group(1)}'",
+                 [(li + 1, li + 1, [new_line])])
+
+
+# ------------------------------------------------- unterminated string
+
+_TRIPLE_QUOTE_RE = re.compile(r"'''|\"\"\"")
+_STRING_BOUNDARY_CHARS = ");,]}:"
+
+
+def _count_unescaped(text: str, qchar: str) -> int:
+    count = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == qchar:
+            count += 1
+        i += 1
+    return count
+
+
+def _fix_unterminated_string(lines, line, snippet, rule_id, language):
+    """Scoped to exactly the SAME-LOGICAL-LINE case the task asked for: a
+    quote opened but never closed before the line ends. Deliberately
+    skips (returns None for) anything that could be a legitimate multi-
+    line string instead - Python triple-quotes (''' or \"\"\") and
+    JavaScript template literals (`...`, which commonly span lines
+    intentionally) - rather than risk "closing" a string that was never
+    broken. A line with BOTH quote types showing an odd (unescaped)
+    count is also left alone: which one is actually unterminated is
+    ambiguous from text alone.
+
+    Insertion point: at the end of the line, except when the line ends
+    with a run of statement-boundary punctuation (`);,]}:` in some
+    combination, e.g. `foo("hello);` ending in `);`) - the closing quote
+    goes BEFORE that whole trailing run, not after it, so the fix reads
+    `foo("hello");` rather than `foo("hello";)` or `foo("hello);"`."""
+    window_start = max(0, line - 3)
+    window_end = min(len(lines), line)
+    for idx in range(window_end - 1, window_start - 1, -1):
+        text = lines[idx]
+        if _TRIPLE_QUOTE_RE.search(text):
+            continue
+        if language == "javascript" and "`" in text:
+            continue
+        rstripped = text.rstrip("\n")
+        odd_quotes = [q for q in ('"', "'") if _count_unescaped(rstripped, q) % 2 == 1]
+        if len(odd_quotes) != 1:
+            continue
+        qchar = odd_quotes[0]
+        trailing_ws = text[len(rstripped):]
+        cut = len(rstripped)
+        while cut > 0 and rstripped[cut - 1] in _STRING_BOUNDARY_CHARS:
+            cut -= 1
+        new_line = rstripped[:cut] + qchar + rstripped[cut:] + trailing_ws
+        if new_line == text:
+            continue
+        return Patch(rule_id, idx + 1,
+                     f"Insert the missing closing {qchar} to terminate the string literal",
+                     [(idx + 1, idx + 1, [new_line])])
+    return None
+
+
 def _find_single_extra_closing_bracket(lines):
     """Scans the WHOLE file for exactly one unmatched CLOSING bracket - a
     stray `)`/`]`/`}` with no corresponding opener. Deliberately narrow:
@@ -872,8 +1172,25 @@ def _fix_syntax_error(lines, line, snippet, rule_id, language, keyword_language=
                     return Patch(rule_id, line, "Add the missing ';' at the end of the statement",
                                  [(line, line, [new_line])])
 
+    kw_lang = keyword_language or language
+
+    # ---- an unterminated single-line string literal ----
+    string_fix = _fix_unterminated_string(lines, line, snippet, rule_id, kw_lang)
+    if string_fix is not None:
+        return string_fix
+
+    # ---- a missing comma between two adjacent atoms inside some bracket ----
+    comma_fix = _fix_missing_comma(lines, line, snippet, rule_id, kw_lang)
+    if comma_fix is not None:
+        return comma_fix
+
+    # ---- a missing opening "(" (mirror of the stray-closer case below) ----
+    paren_fix = _fix_missing_opening_paren(lines, line, snippet, rule_id, kw_lang)
+    if paren_fix is not None:
+        return paren_fix
+
     # ---- a near-miss reserved-keyword typo (bounded backward window) ----
-    typo_fix = _fix_keyword_typo(lines, line, snippet, rule_id, keyword_language or language)
+    typo_fix = _fix_keyword_typo(lines, line, snippet, rule_id, kw_lang)
     if typo_fix is not None:
         return typo_fix
 
