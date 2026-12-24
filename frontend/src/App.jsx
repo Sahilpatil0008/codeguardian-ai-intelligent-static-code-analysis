@@ -20,12 +20,18 @@ import Rules from './pages/Rules.jsx'
 import Models from './pages/Models.jsx'
 import Settings from './pages/Settings.jsx'
 import DesignSystem from './pages/DesignSystem.jsx'
+import Welcome from './pages/Welcome.jsx'
 
 export default function App() {
   return (
     <ShellProvider>
       <AppStateProvider>
         <Routes>
+          {/* Standalone splash/welcome screen - deliberately OUTSIDE the
+              AppShell route below, so it never carries the dashboard nav/
+              top bar and its own CSS (scoped to Welcome.jsx/
+              BlackHoleBackground.jsx) never touches any AppShell page. */}
+          <Route path="/welcome" element={<Welcome />} />
           <Route element={<AppShell />}>
             <Route path="/" element={<Overview />} />
             <Route path="/analyze" element={<Analyze />} />

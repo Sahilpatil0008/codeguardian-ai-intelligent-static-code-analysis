@@ -1,0 +1,33 @@
+/* Scoped to the welcome/splash page ONLY - imported solely by
+   BlackHoleBackground.jsx, never by styles.css/theme.css, so none of this
+   can leak into the dashboard shell or any other page. */
+
+.cg-bh-root {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #060708;
+  pointer-events: none;
+}
+
+.cg-bh-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  /* the GL buffer is rendered well below the CSS box size (RENDER_SCALE)
+     and stretched back up here - deliberate, not a bug: a dim background
+     doesn't need native-resolution shading. */
+  image-rendering: auto;
+}
+
+/* prefers-reduced-motion / WebGL-unavailable fallback: a static, equally
+   dim gradient evoking the same palette with zero animation and zero GPU
+   shader cost. */
+.cg-bh-static {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 46%, rgba(10, 11, 12, 0.95) 0%, rgba(10, 11, 12, 0.95) 10%, transparent 11%),
+    radial-gradient(circle at 50% 46%, rgba(230, 160, 90, 0.12) 11%, rgba(37, 181, 200, 0.10) 34%, transparent 60%),
+    #060708;
+}
