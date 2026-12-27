@@ -1,9 +1,11 @@
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
-const FRONTEND = '/Users/sahilpatil/Downloads/codeguardian-ai 2/frontend'
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const FRONTEND = join(ROOT, 'frontend')
 const { chromium } = createRequire(join(FRONTEND, 'package.json'))('playwright')
-const OUT = '/Users/sahilpatil/Downloads/codeguardian-ai 2/docs/screenshots/demo'
+const OUT = join(ROOT, 'docs', 'screenshots', 'demo')
 const BASE_URL = 'http://localhost:5173'
 
 const results = []

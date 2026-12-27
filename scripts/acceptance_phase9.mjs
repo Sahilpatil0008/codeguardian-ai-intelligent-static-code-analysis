@@ -11,13 +11,15 @@
 // the app; it's how a client-side-routed SPA with no persisted session
 // state always works, and the first version of this script tripped over
 // exactly that, which is why this comment is here.
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
-const FRONTEND = '/Users/sahilpatil/Downloads/codeguardian-ai 2/frontend'
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const FRONTEND = join(ROOT, 'frontend')
 const { chromium } = createRequire(join(FRONTEND, 'package.json'))('playwright')
-const OUT = '/Users/sahilpatil/Downloads/codeguardian-ai 2/docs/screenshots/v2/phase9'
+const OUT = join(ROOT, 'docs', 'screenshots', 'v2', 'phase9')
 const BASE_URL = 'http://localhost:5173'
 
 const results = []

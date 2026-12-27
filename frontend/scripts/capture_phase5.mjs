@@ -1,5 +1,8 @@
 import { createRequire } from 'node:module'
-const require = createRequire('/Users/sahilpatil/Downloads/codeguardian-ai 2/frontend/package.json')
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const require = createRequire(join(__dirname, '..', 'package.json'))
 const { chromium } = require('playwright')
 
 async function shot(page, name) {
@@ -7,7 +10,7 @@ async function shot(page, name) {
   const scrollH = await page.locator('main.overflow-y-auto').first().evaluate((el) => el.scrollHeight).catch(() => 1000)
   await page.setViewportSize({ width: 1440, height: Math.max(1000, scrollH + 40) })
   await page.waitForTimeout(150)
-  await page.screenshot({ path: `/Users/sahilpatil/Downloads/codeguardian-ai 2/docs/screenshots/v2/phase5/${name}.png` })
+  await page.screenshot({ path: join(__dirname, '..', '..', 'docs', 'screenshots', 'v2', 'phase5', `${name}.png`) })
   await page.setViewportSize({ width: 1440, height: 1000 })
 }
 
