@@ -16,12 +16,6 @@ autocomplete · scan history & health trend · SARIF export · repo explorer wit
 Docs: [ARCHITECTURE.md](ARCHITECTURE.md) · [API.md](API.md) · [ML.md](ML.md) · [SECURITY.md](SECURITY.md) · [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)
 
 Final Year B.Tech (AIML) Project — Team `AIML_(E)R_75`
-| PRN | Name |
-|---|---|
-| 22358020036 | Sahil Tanaji Patil |
-| 22358020029 | Yash Pradip Kutal |
-| 22358020039 | Yash Sanjay Pawar |
-| 22358020027 | Sumit Sanjay Kondamangle |
 
 ---
 
